@@ -28,7 +28,7 @@ function (::Type{T})(
     T(d.m // (big(1) << d.e), mode)
 end
 
-Rational(d::DyadicReal) = d.m // (big(1) << d.e)
+Base.Rational(d::DyadicReal) = d.m // (big(1) << d.e)
 
 ############
 # Rounding #
@@ -76,7 +76,7 @@ end
 
 function Base.:/(
         d1::DyadicReal, d2::DyadicReal; precision = DEFAULT_PRECISION)
-    iszero(d2) && throw(DomainError(d, "Division by zero"))
+    iszero(d2) && throw(DomainError(d2, "Division by zero"))
     RationalCauchyCut((d1.m << d2.e) // (d2.m << d1.e))
 end
 
@@ -90,7 +90,7 @@ radius(c::DyadicReal) = zero(c)
 low(c::DyadicReal) = c
 high(c::DyadicReal) = c
 
-refine!(x::DyadicReal; kwargs...) = DyadicInterval(x)
+_approximate(x::DyadicReal, precision, budget) = DyadicInterval(x)
 
 ##########################
 # Arithmetic operations  #

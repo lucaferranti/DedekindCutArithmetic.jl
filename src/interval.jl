@@ -47,7 +47,7 @@ radius(i::DyadicInterval) = width(i) >> 1
 "Midpoint of the dyadic interval"
 midpoint(i::DyadicInterval) = (i.lo + i.hi) >> 1
 
-refine!(i::DyadicInterval; precision = DEFAULT_PRECISION, max_iter = 1000) = i
+_approximate(i::DyadicInterval, precision, budget) = i
 
 "Split the interval in two halves."
 function Base.split(i::DyadicInterval)
@@ -136,13 +136,21 @@ function Base.:^(i::DyadicInterval, p::Int64; precision = 53)
     DyadicInterval(lop, hip)
 end
 
-function Base.inv(i::DyadicInterval; precision = DEFAULT_PRECISION)
-    0 ∈ i && throw(DomainError(i, "Interval contains 0"))
+# An outer evaluation in a quantifier can retry the operation on a tighter box.
+struct UncertainDivisor <: Exception end
+
+function Base.inv(i::DyadicInterval; precision = _working_precision())
+    if 0 ∈ i
+        if low(i) != high(i) && haskey(task_local_storage(), _precision_key)
+            throw(UncertainDivisor())
+        end
+        throw(DomainError(i, "Interval contains 0"))
+    end
     lo, hi = low(i), high(i)
     DyadicInterval(_inv(hi, RoundDown; precision), _inv(lo, RoundUp; precision))
 end
 
-function Base.:/(i1::DyadicInterval, i2::DyadicInterval; precision = DEFAULT_PRECISION)
+function Base.:/(i1::DyadicInterval, i2::DyadicInterval; precision = _working_precision())
     # TODO: could maybe be faster?
     i1 * inv(i2; precision)
 end

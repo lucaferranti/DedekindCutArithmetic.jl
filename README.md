@@ -49,7 +49,7 @@ my_sqrt(a) = @cut x ∈ ℝ, (x < 0) ∨ (x * x < a), (x > 0) ∧ (x * x > a)
 # lazy computation, however it is automatically evaluated to 53 bits of precision if printed in the REPL.
 sqrt2 = my_sqrt(2);
 
-# evaluate to 80 bits precision, this gives an interval with width <2⁻⁸⁰ containing √2
+# evaluate to 80 bits precision, this gives an interval with width ≤ 2⁻⁸⁰ containing √2
 refine!(sqrt2; precision=80)
 # [1.4142135623730949, 1.4142135623730951]
 

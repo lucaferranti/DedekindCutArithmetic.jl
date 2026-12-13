@@ -11,7 +11,10 @@ using Test
     @test dual(dual(i1)) == i1
     @test zero(DyadicInterval) == DyadicInterval(zero(DyadicReal), zero(DyadicReal))
 
-    @test refine!(i1; precision = 12345) == i1
+    result = refine!(i1; precision = 12345)
+    @test result isa Unresolved
+    @test result.enclosure === i1
+    @test width(result.enclosure) == 1
 end
 
 @testset "Basic set operations" begin

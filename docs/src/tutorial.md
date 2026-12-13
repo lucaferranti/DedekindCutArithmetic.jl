@@ -106,10 +106,22 @@ By default, this performs a *lazy* computation, that is, nothing has actually be
 refine!(my2) # uses 53 bits of precision by default
 ```
 
-The number can be queried at different precisions using the `precision` keyword. Refining to a precision `k` will produce a dyadic interval with width smaller than ``2^{-k}``.
+The number can be queried at different precisions using the `precision` keyword. Refining to a precision `k` on success produces a dyadic interval with width at most ``2^{-k}``.
 
 ```@repl tutorial1
 refine!(my2; precision=80)
+```
+
+A finite `max_iter` is shared across nested refinements. If the width target cannot be reached,
+`refine!` returns an [`Unresolved`](@ref) result. Access its interval through `result.enclosure`. For division by an exact real, refinement
+first tries to separate the divisor from zero. If the budget runs out before a finite quotient
+can be enclosed, `result.enclosure` is `nothing`. A certified zero divisor raises `DomainError`.
+For a bounded comparison, [`trycompare`](@ref) returns `true`, `false`, or `missing` if the bounds do not decide the relation.
+
+```@repl tutorial1
+result = refine!(DyadicInterval(0, 1); precision=8, max_iter=0)
+width(result.enclosure)
+trycompare(<, RationalCauchyCut(1, 3), RationalCauchyCut(1, 3); max_iter=4)
 ```
 
 It is worth mentioning that for printing, the expression is evaluated to 53 bits of precision (that is, same of a 64-bits float), hence the following in the REPL is not entirely lazy. To have a lazy computation in the REPL, suppress the output with `;`
@@ -118,8 +130,11 @@ It is worth mentioning that for printing, the expression is evaluated to 53 bits
 @cut x ∈ [0, 3], x < 2, x > 2
 ```
 
-!!! warning "Warning"
-    Unbounded intervals are not supported yet, infinity is replaced by `big(typemax(Int))` during macro expansion.
+For a cut over `ℝ`, refinement probes outward from `-1` and `1`. It keeps
+each certified bound and resumes unfinished probes on later calls. If the
+budget runs out before both bounds are known, it returns `Unresolved(nothing)`.
+A finite interval supplied to `@cut` is a promise that it contains the real.
+The forms `[a, ∞]` and `[-∞, b]` let you supply just one bound.
 
 ### Square root as Dedekind cut
 
@@ -154,7 +169,7 @@ and verify that the desired accuracy is achieved
 
 ```@repl tutorial1
 width(isqrt2)
-width(isqrt2) < DyadicReal(1, 80)
+width(isqrt2) <= DyadicReal(1, 80)
 ```
 
 ## Cuts with quantifiers
@@ -187,6 +202,40 @@ we can now use that to compute the maximum of ``f(x) = x(1 - x)``, which should 
 my_max(x -> x * (1 - x))
 ```
 
+### Bounded quantified searches and cut predicates
+
+[`QuantifiedSearch`](@ref) takes `exists` or `forall`, a finite dyadic interval,
+and a function whose negative values satisfy the predicate. [`advance!`](@ref)
+returns `missing` while boxes remain undecided. Further calls on the same search
+reuse its exclusions and give pending boxes turns in first-in, first-out order.
+
+```@repl tutorial1
+search = QuantifiedSearch(forall, DyadicInterval(0, 1), x -> x * (1 - x) - DyadicReal(3, 3));
+advance!(search; max_iter=1)
+advance!(search; max_iter=20)
+```
+
+A cut gives its lower and upper probes alternating priority. Ordinary
+terminating Boolean predicates work as before. A custom predicate can return
+`missing` after a bounded piece of work and resume its own state on its next
+call at the same probe. It can also return a `QuantifiedSearch` directly.
+In that case the cut keeps the search and advances it until it decides or a
+tighter bracket replaces the probe. For example, the following constructor
+can refine through a lower probe at the maximum itself.
+
+```@repl tutorial1
+dom = DyadicInterval(0, 1)
+f(x) = x * (1 - x)
+m = DedekindCut(a -> QuantifiedSearch(exists, dom, x -> a - f(x)),
+                b -> QuantifiedSearch(forall, dom, x -> f(x) - b), dom);
+refine!(m; precision=32)
+```
+
+Keep each residual and its captured data mathematically stable while its
+search is pending. A work budget counts library steps. Each invocation of user
+code must return control for another probe to run. The ordinary calls to
+`exists` and `forall` outside a cut run until they can certify a Boolean.
+
 ## Working with float literals
 
 By default, real numbers on compuers are approximately represented via floating point numbers.
@@ -204,10 +253,10 @@ big(a)
 Unfortunately, the parsing of literals in Julia happens already before building the abstract syntax tree,
 hence when processing expressions with macros, the rounding sin has already happened.
 
-For example, the following would fail to terminate
+For example, the following strict inequality is false throughout the domain
 
 ```julia
-@∀ x ∈ ℝ: 0.1000000000000000000001 > 0.1
+@∀ x ∈ [0, 1]: 0.1000000000000000000001 > 0.1
 ```
 
 because when parsing the literals both produce the same floating point number.
@@ -223,5 +272,5 @@ exact"0.1"
 ```
 
 ```@repl tutorial1
-@∀ x ∈ ℝ: exact"0.1000000000000000000001" > exact"0.1"
+@∀ x ∈ [0, 1]: exact"0.1000000000000000000001" > exact"0.1"
 ```

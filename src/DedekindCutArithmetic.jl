@@ -10,9 +10,9 @@ using FunctionWrappers: FunctionWrapper
 using ForwardDiff
 
 export DyadicReal, DyadicInterval, DedekindCut, RationalCauchyCut, BinaryCompositeCut, @cut,
-       refine!, dual, overlaps,
+       refine!, Unresolved, trycompare, dual, overlaps,
        width, midpoint, radius, thirds, low, high, isforward, isbackward,
-       exists, forall, @∀, @∃, @forall, @exists,
+       QuantifiedSearch, advance!, exists, forall, @∀, @∃, @forall, @exists,
        @exact_str
 
 const _Real = Union{Integer, AbstractFloat, Rational}

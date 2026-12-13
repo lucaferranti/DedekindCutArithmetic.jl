@@ -1,7 +1,6 @@
 """
-This represents a dyadic interval [(m-1)/2^e, (m+1)/2^e] approximating a non-dyadic rational number.
-
-This is a special-case of Dedekind cut representing a rational number for which we do not need iterative refinement
+An exact rational represented by an integer numerator and a nonzero denominator.
+Refinement rounds outward on the requested dyadic grid.
 """
 struct RationalCauchyCut <: AbstractCut
     num::BigInt
@@ -9,61 +8,182 @@ struct RationalCauchyCut <: AbstractCut
 end
 
 RationalCauchyCut(x::Rational) = RationalCauchyCut(numerator(x), denominator(x))
-RationalCauchyCut(x::AbstractFloat) = RationalCauchyCut(rationalize(x))
-
-"""
-Evaluate the Cauchy sequence representing a rational number with `n` bits of precision.
-"""
-function refine!(d::RationalCauchyCut; precision = DEFAULT_PRECISION, max_iter = 1000)
-    num = (d.num << precision) ÷ d.den
-    DyadicInterval(DyadicReal(num - 1, precision), DyadicReal(num + 1, precision))
+function RationalCauchyCut(x::AbstractFloat)
+    isfinite(x) || throw(DomainError(x, "expected a finite float"))
+    RationalCauchyCut(Rational{BigInt}(x))
 end
 
-for op in (:+, :-, :*, :/)
+function _approximate(d::RationalCauchyCut, precision, budget)
+    lower, remainder = fldmod(d.num << precision, d.den)
+    lo = DyadicReal(lower, precision)
+    iszero(remainder) && return DyadicInterval(lo)
+    return DyadicInterval(lo, DyadicReal(lower + 1, precision))
+end
+
+for op in (:+, :-, :*)
     @eval function Base.$op(
-            i1::DyadicInterval, c::RationalCauchyCut; precision = DEFAULT_PRECISION)
+            i1::DyadicInterval, c::RationalCauchyCut; precision = _working_precision())
         p = make_prec(precision, i1)
         $op(i1, refine!(c; precision = p); precision = p)
     end
 
     @eval function Base.$op(
-            c::RationalCauchyCut, i2::DyadicInterval; precision = DEFAULT_PRECISION)
+            c::RationalCauchyCut, i2::DyadicInterval; precision = _working_precision())
         p = make_prec(precision, i2)
         $op(refine!(c; precision = p), i2; precision = p)
     end
 end
 
-"""
-Representation of a real number ``x`` as a dedekind cut.
-
-### Fields
-
-- `low` : function approximating the number from below. Evaluates to true for every number ``< x``.
-- `high` : function approximating the number from above. Evaluates to true for every number ``> x``.
-- `mpa` : Cached most precise approximation computed so far. This is a dyadic interval bound ``x`` which is updated every time the cut is refined to a higher precision.
-"""
-mutable struct DedekindCut <: AbstractCut
-    const low::FunctionWrapper{Bool, Tuple{AbstractDedekindReal}}
-    const high::FunctionWrapper{Bool, Tuple{AbstractDedekindReal}}
-    mpa::DyadicInterval
+function Base.:/(i::DyadicInterval, c::RationalCauchyCut; precision = _working_precision())
+    iszero(c.num) && throw(DomainError(c.num, "Division by zero"))
+    return *(i, RationalCauchyCut(c.den, c.num); precision)
 end
 
-function refine!(d::DedekindCut; precision = DEFAULT_PRECISION, max_iter = 1000)
-    for i in 0:max_iter
-        width(d.mpa) < DyadicReal(1, precision) && return d.mpa
-        a1, b1 = thirds(d.mpa)
-        low_pred = d.low(a1)
-        high_pred = d.high(b1)
-        if !low_pred && !high_pred
-            # TODO: do something smarter here
-            @warn "cannot refine cut any further, final precision might be lower than desired"
-            return d.mpa
+function Base.:/(c::RationalCauchyCut, i::DyadicInterval; precision = _working_precision())
+    p = make_prec(precision, i)
+    return /(refine!(c; precision = p), i; precision = p)
+end
+
+mutable struct CutProbe
+    point::DyadicReal
+    queries::PendingQueries
+    search::Union{Nothing, AbstractQuantifiedSearch}
+    allowance::Int
+    answer::Union{Missing, Bool}
+end
+CutProbe(x) = CutProbe(x, PendingQueries(), nothing, 1, missing)
+
+mutable struct BracketSide
+    next_point::DyadicReal
+    pending::Vector{CutProbe}
+    revisit::Bool
+    bound::Union{Nothing, DyadicReal}
+end
+BracketSide(direction, bound) = BracketSide(DyadicReal(direction), CutProbe[], false, bound)
+
+const CutPredicate = FunctionWrapper{Union{Bool, Missing, AbstractQuantifiedSearch},
+    Tuple{AbstractDedekindReal}}
+
+"""
+    DedekindCut(lower, upper, bracket)
+    DedekindCut(lower, upper)
+
+Define a real by its strict lower and upper predicates. A supplied forward
+dyadic bracket must contain the real. Without a bracket, test expanding dyadic
+bounds until both sides are certified. The field `mpa` holds the best certified
+bracket, or `nothing` while it is being discovered.
+
+Each callback takes a dyadic probe and returns `true`, `false`, or `missing` to
+yield. A callback can also return a [`QuantifiedSearch`](@ref). The cut stores
+that search and advances it on subsequent turns at this probe. Each callback
+must return control in bounded time and keep its mathematical predicate fixed.
+"""
+mutable struct DedekindCut <: AbstractCut
+    const low::CutPredicate
+    const high::CutPredicate
+    mpa::Union{Nothing, DyadicInterval}
+    discovery::Union{Nothing, Tuple{BracketSide, BracketSide}}
+    probes::Union{Nothing, Tuple{CutProbe, CutProbe}}
+    upper_first::Bool
+end
+
+function DedekindCut(lower, upper, bracket::DyadicInterval)
+    isforward(bracket) || throw(ArgumentError("expected a forward cut bracket"))
+    DedekindCut(lower, upper, bracket, nothing, nothing, false)
+end
+
+function _unbounded_cut(lower, upper, lo, hi)
+    sides = (BracketSide(-1, lo), BracketSide(1, hi))
+    DedekindCut(lower, upper, nothing, sides, nothing, false)
+end
+DedekindCut(lower, upper) = _unbounded_cut(lower, upper, nothing, nothing)
+
+function _probe!(probe, predicate, budget)
+    !ismissing(probe.answer) && return probe.answer
+    probe.answer = try
+        _with_budget(min(probe.allowance, budget.remaining)) do inner
+            if isnothing(probe.search)
+                result = _with_queries(() -> predicate(probe.point), probe.queries)
+                result isa AbstractQuantifiedSearch || return result
+                probe.search = result
+            end
+            return _advance_box!(probe.search, inner)
         end
-        new_low = low_pred ? a1 : d.mpa.lo
-        new_hi = high_pred ? b1 : d.mpa.hi
-        d.mpa = DyadicInterval(new_low, new_hi)
+    catch err
+        err isa UndecidedComparison || rethrow()
+        missing
     end
-    @warn "Could not reach desired precision within maximum number of iterations, final result may be less accurate than requested"
+    if ismissing(probe.answer)
+        probe.allowance = Base.checked_add(probe.allowance, 1)
+    end
+    return probe.answer
+end
+
+function _discover_side!(side, predicate, budget)
+    !isnothing(side.bound) && return
+    probe = if side.revisit && !isempty(side.pending)
+        popfirst!(side.pending)
+    else
+        fresh = CutProbe(side.next_point)
+        side.next_point = side.next_point << 1
+        fresh
+    end
+    side.revisit = !side.revisit
+    answer = _probe!(probe, predicate, budget)
+    if ismissing(answer)
+        push!(side.pending, probe)
+    elseif answer
+        side.bound = probe.point
+        empty!(side.pending)
+    end
+end
+
+function _cut_round!(d, budget)
+    order = d.upper_first ? (2, 1) : (1, 2)
+    d.upper_first = !d.upper_first
+    predicates = (d.low, d.high)
+    if isnothing(d.mpa)
+        sides = d.discovery
+        for k in order
+            _discover_side!(sides[k], predicates[k], budget)
+        end
+        a, b = sides[1].bound, sides[2].bound
+        if !isnothing(a) && !isnothing(b)
+            a <= b || throw(ArgumentError("cut predicates certified inconsistent bounds"))
+            d.mpa = DyadicInterval(a, b)
+            d.discovery = nothing
+        end
+        return true
+    end
+
+    if isnothing(d.probes)
+        d.probes = map(CutProbe, thirds(d.mpa))
+    end
+    lower, upper = d.probes
+    for k in order
+        _probe!(d.probes[k], predicates[k], budget)
+    end
+    if lower.answer === true || upper.answer === true
+        a = lower.answer === true ? lower.point : low(d.mpa)
+        b = upper.answer === true ? upper.point : high(d.mpa)
+        d.mpa = DyadicInterval(a, b)
+        d.probes = nothing
+        return true
+    end
+    return ismissing(lower.answer) || ismissing(upper.answer)
+end
+
+function _approximate(d::DedekindCut, precision, budget)
+    target = DyadicReal(1, precision)
+    while budget.remaining > 0 && (isnothing(d.mpa) || width(d.mpa) > target)
+        before = budget.remaining
+        # Pay for a new probe pair once. On resumption even a one-step
+        # request can spend its allowance inside the pending predicate.
+        !isnothing(d.mpa) && isnothing(d.probes) && _take_step!(budget)
+        keep_going = _cut_round!(d, budget)
+        before == budget.remaining && _take_step!(budget)
+        keep_going || break
+    end
     return d.mpa
 end
 
@@ -75,18 +195,13 @@ struct UnaryCompositeCut{F} <: AbstractCut
     child::AbstractCut
 end
 
-function refine!(d::UnaryCompositeCut; precision = DEFAULT_PRECISION, max_iter = 1000)
-    (; f, child) = d
-    i = refine!(child; precision)
-    res = f(i; precision)
-    for _ in 0:max_iter
-        width(res) < DyadicReal(1, precision) && return res
-        p = make_prec(precision + 3, i)
-        i = refine!(child, precision = p)
-        res = f(i; precision = p)
-    end
-    @warn "Could not reach desired precision within maximum number of iterations, final result may be less accurate than requested"
-    return res
+function _child_enclosure(child, precision, budget)
+    return _enclosure(refine!(child; precision, max_iter = budget.remaining))
+end
+
+function _evaluate(d::UnaryCompositeCut, enclose, precision, budget)
+    i = enclose(d.child, precision, budget)
+    return isnothing(i) ? nothing : d.f(i; precision)
 end
 
 """
@@ -98,20 +213,34 @@ struct BinaryCompositeCut{F} <: AbstractCut
     child2::AbstractDedekindReal
 end
 
-function refine!(d::BinaryCompositeCut; precision = DEFAULT_PRECISION, max_iter = 1000)
-    (; f, child1, child2) = d
-    i1, i2 = refine!(child1; precision), refine!(child2; precision)
-    res = f(i1, i2; precision)
-    for i in 0:max_iter
-        width(res) < DyadicReal(1, precision) && return res
-        p1 = make_prec(precision + 3, i1)
-        p2 = make_prec(precision + 3, i2)
-        i1 = refine!(child1, precision = p1)
-        i2 = refine!(child2, precision = p2)
-        res = f(i1, i2; precision = max(p1, p2))
+function _evaluate(d::BinaryCompositeCut, enclose, precision, budget)
+    b = enclose(d.child2, precision, budget)
+    isnothing(b) && return nothing
+    if d.f === (/) && 0 in b
+        iszero(width(b)) && throw(DomainError(b, "Division by zero"))
+        return nothing
     end
-    @warn "Could not reach desired precision within maximum number of iterations, final result may be less accurate than requested"
-    return res
+    a = enclose(d.child1, precision, budget)
+    return isnothing(a) ? nothing : d.f(a, b; precision)
+end
+
+function _approximate(d::Union{UnaryCompositeCut, BinaryCompositeCut}, precision, budget)
+    target = DyadicReal(1, precision)
+    p = precision
+    while true
+        res = _evaluate(d, _child_enclosure, p, budget)
+        if isnothing(res)
+            # No finite width to measure until the divisor separates from zero.
+            extra = max(precision, 16)
+        else
+            w = width(res)
+            w <= target && return res
+            # floor(log2(w / target)) + one bit to round up and two guard bits.
+            extra = ilog2(w.m) - w.e + precision + 3
+        end
+        _take_step!(budget) || return res
+        p = Base.checked_add(p, extra)
+    end
 end
 
 ##################
@@ -134,16 +263,41 @@ Base.:-(d1::AbstractDedekindReal, d2::AbstractDedekindReal) = BinaryCompositeCut
 Base.:*(d1::AbstractDedekindReal, d2::AbstractDedekindReal) = BinaryCompositeCut(*, d1, d2)
 Base.:/(d1::AbstractDedekindReal, d2::AbstractDedekindReal) = BinaryCompositeCut(/, d1, d2)
 
+function trycompare(op, x::Union{AbstractDedekindReal, _Real},
+        y::Union{AbstractDedekindReal, _Real}; precision::Integer = DEFAULT_PRECISION,
+        max_iter::Integer = 1000)
+    op in (<, <=, >, >=, ==, !=) || throw(ArgumentError("expected a comparison operator"))
+    a, b = op === (>) || op === (>=) ? (y, x) : (x, y)
+    a = convert(AbstractDedekindReal, a)
+    b = convert(AbstractDedekindReal, b)
+    strict = op === (<) || op === (>)
+    return _with_budget(max_iter) do budget
+        p = Int(precision)
+        while true
+            i = _child_enclosure(a, p, budget)
+            j = _child_enclosure(b, p, budget)
+            (isnothing(i) || isnothing(j)) && return missing
+            if op === (==) || op === (!=)
+                !overlaps(i, j) && return op === (!=)
+                low(i) == high(i) == low(j) == high(j) && return op === (==)
+            elseif strict
+                high(i) < low(j) && return true
+                low(i) >= high(j) && return false
+            else
+                high(i) <= low(j) && return true
+                low(i) > high(j) && return false
+            end
+            _take_step!(budget) || return missing
+            p = Base.checked_add(p, max(Int(precision), 1))
+        end
+    end
+end
+
 for op in (:<, :>, :<=, :>=)
     @eval function Base.$op(d1::AbstractDedekindReal, d2::AbstractDedekindReal)
-        p = DEFAULT_PRECISION
-        i1, i2 = refine!(d1; precision = p), refine!(d2; precision = p)
-        while overlaps(i1, i2)
-            p *= 2
-            i1 = refine!(d1; precision = p)
-            i2 = refine!(d2; precision = p)
-        end
-        return $op(i1, i2)
+        result = trycompare($op, d1, d2; max_iter = typemax(Int))
+        ismissing(result) && throw(UndecidedComparison())
+        return result
     end
 end
 
