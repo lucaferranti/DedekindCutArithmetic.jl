@@ -1,18 +1,48 @@
-"""
-Represents an interval with lower and uppper bound expressed as dyadic numbers.
-Note this is a generalized interval, that is, the lower bound can be greater than the upper bound.
-"""
-struct DyadicInterval <: AbstractDyadic
-    lo::DyadicReal
-    hi::DyadicReal
+# Integer assignment and binary scaling are exact even when the significand
+# has more bits than the default Arf working precision.
+_arf(x::Integer) = Arf(BigInt(x))
+Arblib.Arf(x::DyadicReal; prec = precision(Arf)) = ldexp(Arf(x.m; prec), -x.e)
+Arblib.Arb(x::DyadicReal; prec = precision(Arb)) = Arb(Arf(x; prec); prec)
+_arf(x::DyadicReal) = Arf(x)
+_arf(x::Arf) = x
+
+function DyadicReal(x::Arf)
+    iszero(x) && return DyadicReal(0)
+    e = max(0, Arblib.bits(x) - 1 - Int(exponent(x)))
+    return DyadicReal(BigInt(ldexp(x, e)), e)
 end
 
-DyadicInterval(n1::Integer, n2::Integer) = DyadicInterval(DyadicReal(n1), DyadicReal(n2))
-function DyadicInterval(n::Integer)
-    x = DyadicReal(n)
-    DyadicInterval(x, x)
+"""
+A generalized interval with finite, exact Arf endpoints. Order is preserved.
+Treat the stored endpoints as read-only. `low` and `high` return exact
+DyadicReal values for use in predicates and generalized interval arithmetic.
+"""
+struct DyadicInterval <: AbstractDyadic
+    lo::Arf
+    hi::Arf
+    function DyadicInterval(lo::Arf, hi::Arf)
+        isfinite(lo) && isfinite(hi) || throw(ArgumentError("expected finite endpoints"))
+        new(lo, hi)
+    end
 end
-DyadicInterval(d::DyadicReal) = DyadicInterval(d, d)
+
+# FLINT's ARF_PREC_EXACT (WORD_MAX) prevents rounding even across
+# widely separated exponents. Only use it for finite dyadic operations.
+function _exact(op!, x::Arf, y::Arf)
+    z = Arf()
+    op!(z, x, y; prec = typemax(Int))
+    return z
+end
+_add(x, y) = _exact(Arblib.add!, x, y)
+_sub(x, y) = _exact(Arblib.sub!, x, y)
+_mul(x, y) = _exact(Arblib.mul!, x, y)
+
+const Endpoint = Union{Integer, DyadicReal, Arf}
+DyadicInterval(a::Endpoint, b::Endpoint) = DyadicInterval(_arf(a), _arf(b))
+function DyadicInterval(a::Endpoint)
+    x = _arf(a)
+    return DyadicInterval(x, x)
+end
 
 "Returns true if the lower bound is smaller or equal of the upper bound."
 isforward(d::DyadicInterval) = d.lo <= d.hi
@@ -23,40 +53,43 @@ isbackward(d::DyadicInterval) = d.hi < d.lo
 "Given the interval ``[a, b]``, return its dual ``[b, a]``."
 dual(d::DyadicInterval) = DyadicInterval(d.hi, d.lo)
 
-Base.in(x::Number, i::DyadicInterval) = min(i.lo, i.hi) <= x <= max(i.lo, i.hi)
+Base.in(x::Number, i::DyadicInterval) = min(low(i), high(i)) <= x <= max(low(i), high(i))
 
 "Whether or not the given dyadic intervals overlap."
 overlaps(i1::DyadicInterval, i2::DyadicInterval) = max(i1.lo, i2.lo) <= min(i1.hi, i2.hi)
 
 "Left endpoint of the dyadic interval."
-low(i::DyadicInterval) = i.lo
+low(i::DyadicInterval) = DyadicReal(i.lo)
 
 "Right endpoint of the dyadic interval."
-high(i::DyadicInterval) = i.hi
+high(i::DyadicInterval) = DyadicReal(i.hi)
 
 """
   Width of the dyadic interval.
 
 Note this is always positive, also for improper intervals.
 """
-width(i::DyadicInterval) = abs(i.hi - i.lo)
+width(i::DyadicInterval) = DyadicReal(_width(i))
+_width(i::DyadicInterval) = abs(_sub(i.hi, i.lo))
+_target(p) = ldexp(Arf(1), -p)
 
 "Half the width of the given interval."
 radius(i::DyadicInterval) = width(i) >> 1
 
 "Midpoint of the dyadic interval"
-midpoint(i::DyadicInterval) = (i.lo + i.hi) >> 1
+midpoint(i::DyadicInterval) = DyadicReal(_midpoint(i))
+_midpoint(i) = ldexp(_add(i.lo, i.hi), -1)
 
 _approximate(i::DyadicInterval, precision, budget) = i
 
 "Split the interval in two halves."
 function Base.split(i::DyadicInterval)
-    m = midpoint(i)
+    m = _midpoint(i)
     DyadicInterval(i.lo, m), DyadicInterval(m, i.hi)
 end
 
 """
-Return two points that divide the interval in three parts with ratio 1/4, 1/2, 1/2
+Return two points that divide the interval in three parts with ratio 1/4, 1/2, 1/4
 """
 function thirds(i::DyadicInterval)
     i1, i2 = split(i)
@@ -71,55 +104,60 @@ end
 Base.:+(d::DyadicInterval; precision = DEFAULT_PRECISION) = d
 Base.:-(d::DyadicInterval; precision = DEFAULT_PRECISION) = DyadicInterval(-d.hi, -d.lo)
 
-function Base.:+(d1::AbstractDyadic, d2::AbstractDyadic; precision = DEFAULT_PRECISION)
-    DyadicInterval(low(d1) + low(d2), high(d1) + high(d2))
+_lo(i::DyadicInterval) = i.lo
+_hi(i::DyadicInterval) = i.hi
+_lo(x::DyadicReal) = _arf(x)
+_hi(x::DyadicReal) = _arf(x)
+
+function Base.:+(a::AbstractDyadic, b::AbstractDyadic; precision = DEFAULT_PRECISION)
+    DyadicInterval(_add(_lo(a), _lo(b)), _add(_hi(a), _hi(b)))
 end
-function Base.:-(d1::AbstractDyadic, d2::AbstractDyadic; precision = DEFAULT_PRECISION)
-    DyadicInterval(low(d1) - high(d2), high(d1) - low(d2))
+function Base.:-(a::AbstractDyadic, b::AbstractDyadic; precision = DEFAULT_PRECISION)
+    DyadicInterval(_sub(_lo(a), _hi(b)), _sub(_hi(a), _lo(b)))
 end
 
 function Base.:*(d1::DyadicInterval, d2::DyadicInterval; precision = DEFAULT_PRECISION)
-    a, b = low(d1), high(d1)
-    c, d = low(d2), high(d2)
+    a, b = d1.lo, d1.hi
+    c, d = d2.lo, d2.hi
     if a <= 0 && b <= 0
         if 0 <= c && 0 <= d
-            DyadicInterval(a * d, b * c)
+            DyadicInterval(_mul(a, d), _mul(b, c))
         elseif d <= 0 <= c
-            DyadicInterval(b * d, b * c)
+            DyadicInterval(_mul(b, d), _mul(b, c))
         elseif c <= 0 <= d
-            DyadicInterval(a * d, a * c)
+            DyadicInterval(_mul(a, d), _mul(a, c))
         else # c, d ≤ 0
-            DyadicInterval(b * d, a * c)
+            DyadicInterval(_mul(b, d), _mul(a, c))
         end
     elseif a <= 0 <= b
         if 0 <= c && 0 <= d
-            DyadicInterval(a * d, b * d)
+            DyadicInterval(_mul(a, d), _mul(b, d))
         elseif d <= 0 <= c
             zero(DyadicInterval)
         elseif c <= 0 <= d
-            DyadicInterval(min(a * d, b * c), max(a * c, b * d))
+            DyadicInterval(min(_mul(a, d), _mul(b, c)), max(_mul(a, c), _mul(b, d)))
         else # c, d ≤ 0
-            DyadicInterval(b * c, a * c)
+            DyadicInterval(_mul(b, c), _mul(a, c))
         end
     elseif b <= 0 <= a
         if 0 <= c && 0 <= d
-            DyadicInterval(a * c, b * c)
+            DyadicInterval(_mul(a, c), _mul(b, c))
         elseif d <= 0 <= c
-            DyadicInterval(max(a * c, b * d), min(a * d, b * c))
+            DyadicInterval(max(_mul(a, c), _mul(b, d)), min(_mul(a, d), _mul(b, c)))
         elseif c <= 0 <= d
             zero(DyadicInterval)
         else # c, d ≤ 0
-            DyadicInterval(b * d, a * d)
+            DyadicInterval(_mul(b, d), _mul(a, d))
         end
     else # 0 ≤ a, b
         if 0 <= c && 0 <= d
-            DyadicInterval(a * c, b * d)
+            DyadicInterval(_mul(a, c), _mul(b, d))
         elseif d <= 0 <= c
-            DyadicInterval(a * c, a * d)
+            DyadicInterval(_mul(a, c), _mul(a, d))
         elseif c <= 0 <= d
-            DyadicInterval(b * c, b * d)
+            DyadicInterval(_mul(b, c), _mul(b, d))
         else # c, d ≤ 0
-            DyadicInterval(b * c, a * d)
+            DyadicInterval(_mul(b, c), _mul(a, d))
         end
     end
 end
@@ -146,8 +184,12 @@ function Base.inv(i::DyadicInterval; precision = _working_precision())
         end
         throw(DomainError(i, "Interval contains 0"))
     end
-    lo, hi = low(i), high(i)
-    DyadicInterval(_inv(hi, RoundDown; precision), _inv(lo, RoundUp; precision))
+    # A single ball around a wide positive interval may include zero.
+    # Inversion is decreasing on either component of its domain.
+    p = max(2, precision + 4)
+    lo = Arblib.lbound(inv(Arb(i.hi; prec = p)))
+    hi = Arblib.ubound(inv(Arb(i.lo; prec = p)))
+    return DyadicInterval(lo, hi)
 end
 
 function Base.:/(i1::DyadicInterval, i2::DyadicInterval; precision = _working_precision())
@@ -160,7 +202,7 @@ end
 ###############
 
 function Base.:(==)(i1::DyadicInterval, i2::DyadicInterval)
-    return low(i1) == low(i2) && high(i1) == high(i2)
+    return i1.lo == i2.lo && i1.hi == i2.hi
 end
 
 Base.:<(i1::AbstractDyadic, i2::AbstractDyadic) = high(i1) < low(i2)

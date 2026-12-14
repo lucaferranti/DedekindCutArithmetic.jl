@@ -174,8 +174,8 @@ function _cut_round!(d, budget)
 end
 
 function _approximate(d::DedekindCut, precision, budget)
-    target = DyadicReal(1, precision)
-    while budget.remaining > 0 && (isnothing(d.mpa) || width(d.mpa) > target)
+    target = _target(precision)
+    while budget.remaining > 0 && (isnothing(d.mpa) || _width(d.mpa) > target)
         before = budget.remaining
         # Pay for a new probe pair once. On resumption even a one-step
         # request can spend its allowance inside the pending predicate.
@@ -187,61 +187,7 @@ function _approximate(d::DedekindCut, precision, budget)
     return d.mpa
 end
 
-"""
-Composite cut lazily representing the result of applying  an arithmetic unary operation `f` to `child`.
-"""
-struct UnaryCompositeCut{F} <: AbstractCut
-    f::F
-    child::AbstractCut
-end
-
-function _child_enclosure(child, precision, budget)
-    return _enclosure(refine!(child; precision, max_iter = budget.remaining))
-end
-
-function _evaluate(d::UnaryCompositeCut, enclose, precision, budget)
-    i = enclose(d.child, precision, budget)
-    return isnothing(i) ? nothing : d.f(i; precision)
-end
-
-"""
-Composite cut lazily representing the result of applying  an arithmetic binary operation `f` to `child1` and `child2`.
-"""
-struct BinaryCompositeCut{F} <: AbstractCut
-    f::F
-    child1::AbstractDedekindReal
-    child2::AbstractDedekindReal
-end
-
-function _evaluate(d::BinaryCompositeCut, enclose, precision, budget)
-    b = enclose(d.child2, precision, budget)
-    isnothing(b) && return nothing
-    if d.f === (/) && 0 in b
-        iszero(width(b)) && throw(DomainError(b, "Division by zero"))
-        return nothing
-    end
-    a = enclose(d.child1, precision, budget)
-    return isnothing(a) ? nothing : d.f(a, b; precision)
-end
-
-function _approximate(d::Union{UnaryCompositeCut, BinaryCompositeCut}, precision, budget)
-    target = DyadicReal(1, precision)
-    p = precision
-    while true
-        res = _evaluate(d, _child_enclosure, p, budget)
-        if isnothing(res)
-            # No finite width to measure until the divisor separates from zero.
-            extra = max(precision, 16)
-        else
-            w = width(res)
-            w <= target && return res
-            # floor(log2(w / target)) + one bit to round up and two guard bits.
-            extra = ilog2(w.m) - w.e + precision + 3
-        end
-        _take_step!(budget) || return res
-        p = Base.checked_add(p, extra)
-    end
-end
+include("balls.jl")
 
 ##################
 # Real interface #
@@ -301,13 +247,5 @@ for op in (:<, :>, :<=, :>=)
     end
 end
 
-function Base.sqrt(a::AbstractDedekindReal)
-    fsqrt = isqrt(low(a).m >> low(a).e)
-    upsqrt = isqrt((high(a).m >> high(a).e) + 1) + 1
-    i = DyadicInterval(fsqrt, upsqrt)
-    DedekindCut(x -> x < 0 || x * x < a, x -> x > 0 && x * x > a, i)
-end
-
-function Base.:^(x::AbstractCut, p::Integer)
-    UnaryCompositeCut((i; precision) -> ^(i, p; precision), x)
-end
+Base.sqrt(a::AbstractDedekindReal) = UnaryCompositeCut(sqrt, a)
+Base.:^(x::AbstractCut, p::Integer) = UnaryCompositeCut(Base.Fix2(^, p), x)

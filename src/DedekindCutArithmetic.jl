@@ -5,6 +5,8 @@ Julia library implementing exact real arithmetic using Dedekind cuts and abstrac
 """
 module DedekindCutArithmetic
 
+import Arblib
+using Arblib: Arf, Arb
 using MacroTools
 using FunctionWrappers: FunctionWrapper
 using ForwardDiff

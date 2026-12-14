@@ -64,6 +64,18 @@ refine!(fmax) # evaluate to 53 bits of precision by default
 # [0.24999999999999992, 0.25000000000000006]
 ```
 
+Arithmetic expressions retain their operands and cache certified Arb balls. You can reuse the same expression at higher precision.
+
+```julia
+y = 1 / sqrt(fmax)
+for p in (53, 80)
+    i = refine!(y; precision = p, max_iter = 10000)
+    @assert i isa DyadicInterval && 2 in i && width(i) <= DyadicReal(1, p)
+end
+```
+
+A successful request gives an absolute width of at most `2^-p`. If the budget runs out first, `refine!` returns `Unresolved`. Search boxes and results store two exact Arblib `Arf` endpoints. Treat the fields as read-only and use `low(i)` and `high(i)` to obtain exact `DyadicReal` values.
+
 ## 📚 Documentation
 
 - [**STABLE**][stabledoc-url]: Documentation of the latest release

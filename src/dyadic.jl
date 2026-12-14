@@ -48,30 +48,10 @@ Base.ceil(::Type{BigInt}, d::DyadicReal) = get_mantissa(round(d, RoundUp))
 # Inexact operations #
 ######################
 
-function _inv(d::DyadicReal, ::RoundingMode{:Down}; precision = DEFAULT_PRECISION)
-    num = (big(1) << (d.e + precision)) ÷ d.m
-    DyadicReal(num - 1, precision)
-end
-
-function _inv(d::DyadicReal, ::RoundingMode{:Up}; precision = DEFAULT_PRECISION)
-    num = (big(1) << (d.e + precision)) ÷ d.m
-    DyadicReal(num + 1, precision)
-end
-
-function _inv(d::DyadicReal, ::RoundingMode{:Nearest}; precision = DEFAULT_PRECISION)
-    num = (big(1) << (d.e + precision)) ÷ d.m
-    DyadicReal(num, precision)
-end
-
 function Base.inv(
         d::DyadicReal; precision = DEFAULT_PRECISION)
     iszero(d) && throw(DomainError(d, "Division by zero"))
     RationalCauchyCut(big(1) << d.e, d.m)
-    # if iszero(abs(d.m) & (abs(d.m) - 1))
-    #     DyadicReal(big(1) << d.e, ilog2(d.m))
-    # else
-    #     _inv(d, r; precision)
-    # end
 end
 
 function Base.:/(

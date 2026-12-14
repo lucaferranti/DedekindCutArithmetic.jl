@@ -5,7 +5,7 @@ function _range_enclosure(x, p, budget)
 end
 
 function _range_enclosure(x::Union{UnaryCompositeCut, BinaryCompositeCut}, p, budget)
-    return _evaluate(x, _range_enclosure, p, budget)
+    return _interval(_ball(x, max(2, p), budget, BallPass()))
 end
 
 function _monotone_endpoint(dom, f, universal, p, budget)

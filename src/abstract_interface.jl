@@ -24,7 +24,7 @@ Base.isnan(::AbstractDedekindReal) = false
     Unresolved(enclosure)
 
 A refinement stopped before reaching the requested accuracy. The field
-`enclosure` holds the interval reached, or `nothing` when a divisor's sign
+`enclosure` holds the interval reached, or `nothing` when an operand's sign
 or the finite bracket of a cut over the real line is still unknown.
 """
 struct Unresolved{I}
@@ -92,7 +92,7 @@ struct UndecidedComparison <: Exception end
 Return a forward `DyadicInterval` of width at most `2^-precision` for an
 exact real with valid defining bounds. Otherwise return an [`Unresolved`](@ref)
 containing the interval reached, or `nothing` while a finite cut bracket or
-quotient enclosure is still unknown. A fixed interval retains its original width.
+arithmetic enclosure is still unknown. A fixed interval retains its original width.
 A reversed interval cannot serve as an outer enclosure of a real.
 
 `max_iter` bounds cut-probe rounds, arithmetic and comparison retries, and
@@ -109,7 +109,7 @@ function refine!(x::AbstractDedekindReal; precision::Integer = DEFAULT_PRECISION
         i = _approximate(x, p, budget)
         isnothing(i) && return Unresolved(nothing)
         isforward(i) || throw(ArgumentError("expected a forward enclosure"))
-        width(i) <= DyadicReal(1, p) ? i : Unresolved(i)
+        _width(i) <= _target(p) ? i : Unresolved(i)
     end
 end
 
