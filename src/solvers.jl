@@ -208,6 +208,27 @@ function _contract!(s, image)
     return true
 end
 
+function _round_outward(i::DyadicInterval, p)
+    Arblib.bits(i.lo) <= p && Arblib.bits(i.hi) <= p && return i
+    lo, hi = Arf(; prec = p), Arf(; prec = p)
+    Arblib.set_round!(lo, i.lo; prec = p, rnd = RoundDown)
+    Arblib.set_round!(hi, i.hi; prec = p, rnd = RoundUp)
+    return DyadicInterval(lo, hi)
+end
+
+function _newton_image(m, value, slope, p)
+    # Exact polynomial residuals can multiply the number of significant
+    # bits at every step. Round only after the sign and zero checks.
+    work = Base.checked_add(p, 8)
+    residual = _round_outward(value, work)
+    image = DyadicInterval(m) - residual * inv(slope; precision = p)
+    # Reserve the integer part of each endpoint for absolute accuracy.
+    # Intersect with the original bracket only after rounding outward.
+    integer_bits = max(0, Arblib.abs_bound_lt_2exp(image.lo),
+        Arblib.abs_bound_lt_2exp(image.hi))
+    return _round_outward(image, Base.checked_add(work, integer_bits))
+end
+
 function _root_step!(s, p, budget)
     box = s.bracket
     if !isnothing(s.contractor)
@@ -224,7 +245,7 @@ function _root_step!(s, p, budget)
     if !isnothing(s.derivative) && !isnothing(value)
         slope = _solver_range(s.derivative, box, p, budget)
         if !isnothing(slope) && (slope.lo > 0 || slope.hi < 0)
-            image = DyadicInterval(m) - value * inv(slope; precision = p)
+            image = _newton_image(m, value, slope, p)
             _contract!(s, image) && return true
         end
     end

@@ -84,3 +84,96 @@ end
     @test Rational(low(j)) <= 1//3 <= Rational(high(j))
     @test width(j) <= DyadicReal(1, 256)
 end
+
+mutable struct TracedThird <: DCA.AbstractCut
+    requests::Vector{Int}
+end
+function DCA._approximate(x::TracedThird, p, budget)
+    push!(x.requests, p)
+    return DCA._approximate(RationalCauchyCut(1, 3), p, budget)
+end
+
+@testset "Precision history and cache reuse" begin
+    scale = big(1) << 300
+    for sequence in ([53, 128, 256, 512, 1024], 53:100, 64:16:512, [256, 53, 128, 512, 256, 1024])
+        leaf = TracedThird(Int[])
+        x = (leaf + scale) - scale
+        previous = -1
+        for p in sequence
+            empty!(leaf.requests)
+            i = refine!(x; precision = p, max_iter = previous < 0 ? 1 : 0)
+            @test Rational(low(i)) <= 1//3 <= Rational(high(i))
+            @test 0 <= Rational(width(i)) <= 1 // (big(1) << p)
+            if previous < 0
+                @test length(leaf.requests) == 2
+            elseif p <= previous
+                @test isempty(leaf.requests)
+            else
+                @test length(leaf.requests) <= 1
+            end
+            empty!(leaf.requests)
+            @test refine!(x; precision = p, max_iter = 0) == i
+            @test isempty(leaf.requests)
+            previous = max(previous, p)
+        end
+    end
+
+    # A cached exact midpoint retains every bit, even at low working precision.
+    leaf = CountedLeaf(0)
+    exact = BinaryCompositeCut((a, b; precision) -> DyadicInterval(scale + 1), leaf, DyadicReal(1))
+    @test refine!(exact; precision = 8, max_iter = 0) == DyadicInterval(scale + 1)
+    @test refine!(exact; precision = 1024, max_iter = 0) == DyadicInterval(scale + 1)
+    @test leaf.visits == 1
+
+    leaf = TracedThird(Int[])
+    den = big(1) << 200
+    quotient = 1 / (leaf - RationalCauchyCut(big(1)//3 - 1//den))
+    for p in (53, 128, 256, 512, 1024)
+        empty!(leaf.requests)
+        i = refine!(quotient; precision = p)
+        @test Rational(low(i)) <= den <= Rational(high(i))
+        @test width(i) <= DyadicReal(1, p)
+        p > 53 && @test length(leaf.requests) == 1
+    end
+end
+
+@testset "Current deficit and best enclosure are independent" begin
+    # All three extensions enclose zero. The middle one is intentionally
+    # much looser, so its deficit should produce a large jump on retry.
+    requests = Int[]
+    function varying(a, b; precision)
+        push!(requests, precision)
+        precision < 64 && return DyadicInterval(0, DyadicReal(1, 60))
+        precision < 150 && return DyadicInterval(0, 1)
+        return DyadicInterval(0)
+    end
+    child = BinaryCompositeCut(varying, DyadicReal(0), DyadicReal(0))
+    x = -child
+    first = refine!(x; precision = 53)
+    @test 0 in first && width(first) <= DyadicReal(1, 53)
+    failed = refine!(x; precision = 80, max_iter = 0)
+    @test failed isa Unresolved && failed.enclosure == first
+    empty!(requests)
+    @test refine!(x; precision = 53, max_iter = 0) == first
+    @test isempty(requests)
+    @test refine!(x; precision = 80, max_iter = 1) == DyadicInterval(0)
+    @test length(requests) == 2 && requests[1] < 150 <= requests[2]
+
+    fixed = BinaryCompositeCut(+, DyadicInterval(1, 2), DyadicReal(1))
+    for _ in 1:2
+        u = refine!(fixed; precision = 53, max_iter = 2)
+        @test u isa Unresolved
+        @test low(u.enclosure) <= 2 < 3 <= high(u.enclosure)
+    end
+end
+
+@testset "Certified cache accuracy" begin
+    scratch = Arblib.Arf()
+    @test DCA._ball_accuracy(Arblib.Arb(1), scratch) == typemax(Int)
+    for k in (-1200, 0, 1200), y in (Arblib.Arb(1//3), Arblib.Arb((1, 2)))
+        ball = ldexp(y, k)
+        bits = DCA._ball_accuracy(ball, scratch)
+        diameter = ldexp(Arblib.radius(Arblib.Arf, ball), 1)
+        @test DCA._target(bits + 1) < diameter <= DCA._target(bits)
+    end
+end

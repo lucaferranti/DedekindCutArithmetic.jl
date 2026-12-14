@@ -1,4 +1,5 @@
 using DedekindCutArithmetic, Test
+import Arblib
 
 function check_value(i, value, p)
     @test i isa DyadicInterval
@@ -119,4 +120,47 @@ end
     @test special.contractions == 1
     @test Rational(low(i))^2 <= 2 <= Rational(high(i))^2
     @test_throws ArgumentError refine!(bracketed_root(f, dom; contractor = x -> DyadicInterval(0)))
+end
+
+@testset "Newton significand growth" begin
+    tiny = DyadicInterval(DyadicReal(1, 160))
+    for p in (53, 128, 256, 512, 1024), cubic in (false, true)
+        largest = Ref(0)
+        function residual(x)
+            largest[] = max(largest[], Arblib.bits(x.lo), Arblib.bits(x.hi))
+            largest[] <= 524288 || error("excessive Newton input precision")
+            cubic || return x^2 - 2
+            t = 3*x - 1
+            return t^3 + tiny*t
+        end
+        derivative(x) = cubic ? 9*(3*x - 1)^2 + 3*tiny : 2*x
+        domain = cubic ? DyadicInterval(0, 1) : DyadicInterval(1, 2)
+        root = bracketed_root(residual, domain; derivative)
+        i = refine!(root; precision = p)
+        if cubic
+            check_value(i, 1//3, p)
+        else
+            @test 0 < Rational(low(i))^2 <= 2 <= Rational(high(i))^2
+            @test width(i) <= DyadicReal(1, p)
+        end
+        @test largest[] <= p + 200
+        @test root.contractions > 0
+        @test root.subdivisions == 0
+    end
+
+    # The integer part must not consume the absolute precision budget.
+    shift = big(1) << 300
+    box = DyadicInterval(shift + 1, shift + 2)
+    root = bracketed_root(x -> (x - shift)^2 - 2, box; derivative = x -> 2*(x - shift))
+    i = refine!(root; precision = 128, max_iter = 12)
+    @test (Rational(low(i)) - shift)^2 <= 2 <= (Rational(high(i)) - shift)^2
+    @test width(i) <= DyadicReal(1, 128)
+    @test root.subdivisions == 0
+
+    # Preserve exact zero hits before attempting to compute a Newton image.
+    for value in (shift, shift + 1)
+        r = bracketed_root(x -> x - value, DyadicInterval(shift, shift + 2);
+            derivative = x -> error("derivative unnecessary at exact zero"))
+        @test refine!(r; max_iter = 2) == DyadicInterval(value)
+    end
 end

@@ -2,9 +2,16 @@
 # single evaluation pass even a wide intermediate can be shared.
 mutable struct BallCache
     best::Union{Nothing, Arb}
+    workprec::Int
+    accuracy::Int
 end
-BallCache() = BallCache(nothing)
-const BallPass = IdDict{Any, Union{Nothing, Arb}}
+BallCache() = BallCache(nothing, 0, typemin(Int))
+
+mutable struct BallPass
+    values::IdDict{Any, Union{Nothing, Arb}}
+    radius::Arf # scratch space, shared only within this pass
+end
+BallPass() = BallPass(IdDict{Any, Union{Nothing, Arb}}(), Arf())
 
 struct UnaryCompositeCut{F} <: AbstractCut
     f::F
@@ -30,7 +37,11 @@ function _child_enclosure(child, precision, budget)
     return _enclosure(refine!(child; precision, max_iter = budget.remaining))
 end
 
-_interval(x::Arb) = DyadicInterval(Arblib.getinterval(x)...)
+function _interval(x::Arb)
+    # An exact midpoint can have more bits than the ball's working precision.
+    Arblib.isexact(x) && return DyadicInterval(Arblib.midpoint(x))
+    return DyadicInterval(Arblib.getinterval(x)...)
+end
 _interval(::Nothing) = nothing
 
 function _asball(i::DyadicInterval, p)
@@ -47,7 +58,7 @@ function _ball(x::RationalCauchyCut, p, budget, pass)
     return Arb(x.num; prec = p) / Arb(x.den; prec = p)
 end
 function _ball(x, p, budget, pass)
-    return get!(pass, x) do
+    return get!(pass.values, x) do
         i = _child_enclosure(x, p, budget)
         isnothing(i) ? nothing : _asball(i, p)
     end
@@ -87,16 +98,37 @@ function _compute(d::BinaryCompositeCut, p, budget, pass)
     return isnothing(a) ? nothing : d.f(a, b)
 end
 
+# Largest integer a for which the diameter 2r is at most 2^-a.
+# For a nonzero radius, 2^(e-1) <= r < 2^e. Equality on the left
+# saves a bit. Exact balls satisfy every internal accuracy request.
+function _ball_accuracy(y::Arb, r::Arf)
+    Arblib.set!(r, Arblib.radref(y))
+    iszero(r) && return typemax(Int)
+    e = Arblib.abs_bound_lt_2exp(r)
+    return Arblib.bits(r) == 1 ? -e : -e - 1
+end
+
+function _attempt!(d, p, budget, pass)
+    cache = d.cache
+    y = _compute(d, p, budget, pass)
+    best = cache.best
+    if !isnothing(y) && (isnothing(best) || Arblib.radref(y) < Arblib.radref(best))
+        cache.accuracy = _ball_accuracy(y, pass.radius)
+        cache.workprec = p
+        cache.best = y
+    end
+    # Retry feedback must reflect this pass even when an older ball is tighter.
+    return y
+end
+
 function _ball(d::Composite, p, budget, pass)
     cache = d.cache
-    return get!(pass, cache) do
-        best = cache.best
-        if isnothing(best) || Arblib.radius(Arf, best) > ldexp(Arf(1), -p-1)
-            y = _compute(d, p, budget, pass)
-            if !isnothing(y) && (isnothing(best) || Arblib.radius(y) <= Arblib.radius(best))
-                cache.best = best = y
-            end
+    return get!(pass.values, cache) do
+        if cache.accuracy < p
+            y = _attempt!(d, p, budget, pass)
+            !isnothing(y) && return y
         end
+        best = cache.best
         # A cached exact child must not limit the parent's working precision.
         return isnothing(best) || precision(best) >= p ? best : Arb(best; prec = p)
     end
@@ -104,21 +136,31 @@ end
 
 function _approximate(d::Composite, precision, budget)
     target = _target(precision)
-    if !isnothing(d.cache.best)
-        cached = _interval(d.cache.best)
+    cache = d.cache
+    if cache.accuracy >= precision
+        cached = _interval(cache.best)
         _width(cached) <= target && return cached
     end
-    p = max(2, precision + 4)
+
+    # A previous loss of bits (e.g. cancellation) predicts the next
+    # working precision. Only the extracted interval certifies success.
+    guard = 4
+    if !isnothing(cache.best) && cache.accuracy != typemax(Int)
+        guard = max(guard, cache.workprec - cache.accuracy + 2)
+    end
+    p = Base.checked_add(precision, guard)
     while true
-        res = _interval(_ball(d, p, budget, BallPass()))
-        if isnothing(res)
+        attempt = _attempt!(d, p, budget, BallPass())
+        if isnothing(attempt)
             extra = max(precision, 16)
         else
+            # Measure this attempt even if the cached ball is narrower.
+            res = _interval(attempt)
             w = _width(res)
             w <= target && return res
             extra = Int(exponent(w)) + precision + 3
         end
-        _take_step!(budget) || return res
+        _take_step!(budget) || return _interval(cache.best)
         p = Base.checked_add(p, extra)
     end
 end
