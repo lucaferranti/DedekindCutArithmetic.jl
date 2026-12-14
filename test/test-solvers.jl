@@ -1,0 +1,122 @@
+using DedekindCutArithmetic, Test
+
+function check_value(i, value, p)
+    @test i isa DyadicInterval
+    @test Rational(low(i)) <= value <= Rational(high(i))
+    @test 0 <= Rational(width(i)) <= 1 // (big(1) << p)
+end
+
+@testset "Maximum and arithmetic" begin
+    domain = DyadicInterval(0, 1)
+    calls = Ref(0)
+    f(x) = (calls[] += 1; x * (1 - x))
+    m = maximum(f, domain)
+    r = sqrt(m)
+    y = 1 / r
+    @test calls[] == 0
+    @test refine!(m; max_iter = 0) isa Unresolved
+    partial = refine!(m; max_iter = 1)
+    @test partial isa Unresolved && 1//4 in partial.enclosure
+    for p in (53, 256, 1024)
+        for (x, v) in ((m, 1//4), (r, 1//2), (y, 2))
+            i = refine!(x; precision = p)
+            check_value(i, v, p)
+            before = calls[]
+            @test refine!(x; precision = p, max_iter = 0) == i
+            @test refine!(x; precision = p) == i
+            @test calls[] == before
+        end
+    end
+    @test isempty(m.pending)
+    @test trycompare(==, m, DyadicReal(1, 2); max_iter = 0) === true
+    @test_throws ArgumentError maximum(identity, dual(domain))
+end
+
+@testset "Maximum values and resumed covers" begin
+    dom = DyadicInterval(-1, 1)
+    for (f, value) in ((x -> -3, -3), (x -> 1//3, 1//3),
+            (x -> 1 - x^4, 1), (x -> -(x^2 - 1)^2, 0), (x -> -x, 1))
+        check_value(refine!(maximum(f, dom)), value, 53)
+    end
+    check_value(refine!(maximum(x -> x^2, DyadicInterval(3))), 9, 53)
+
+    scale = big(1) << 100
+    constant = maximum(x -> scale * RationalCauchyCut(1, 3), dom)
+    check_value(refine!(constant; max_iter = 3), scale//3, 53)
+    @test length(constant.pending) == 1
+
+    # A non-dyadic maximizer keeps some of the cover live across requests.
+    seen = DyadicInterval[]
+    function objective(x::DyadicInterval)
+        push!(seen, x)
+        return 2 - (3*x - 1)^2
+    end
+    m = maximum(objective, dom; derivative = nothing)
+    for p in (12, 53, 256)
+        i = refine!(m; precision = p)
+        check_value(i, 2, p)
+        @test !isempty(m.pending)
+        @test count(==(dom), seen) == 1
+        n = length(seen)
+        @test refine!(m; precision = p) == i
+        @test length(seen) == n
+    end
+    # A supplied derivative can identify the maximizing endpoint.
+    g(x) = x * (1 - x)
+    check_value(refine!(maximum(g, DyadicInterval(0, 1);
+        derivative = x -> 1 - 2*x); max_iter = 2), 1//4, 53)
+end
+
+@testset "Certified brackets and subdivision" begin
+    dom = DyadicInterval(0, 2)
+    @test_throws ArgumentError bracketed_root(identity, dual(dom))
+    @test_throws DomainError refine!(bracketed_root(x -> x^2 + 1, dom))
+    unknown = bracketed_root(x -> DyadicInterval(-1, 1), DyadicInterval(1))
+    @test refine!(unknown; precision = 0, max_iter = 3) === Unresolved(nothing)
+    for a in (0, 1, 2)
+        r = bracketed_root(x -> x - a, dom)
+        @test refine!(r; max_iter = 2) == DyadicInterval(a)
+        @test refine!(r; precision = 1024, max_iter = 0) == DyadicInterval(a)
+    end
+    r = bracketed_root(x -> 2 - x^2, dom)
+    @test refine!(r; max_iter = 0) === Unresolved(nothing)
+    partial = refine!(r; max_iter = 5)
+    @test partial isa Unresolved
+    @test Rational(low(partial.enclosure))^2 <= 2 <= Rational(high(partial.enclosure))^2
+    for p in (53, 256, 1024)
+        i = refine!(r; precision = p)
+        @test 0 < Rational(low(i))^2 <= 2 <= Rational(high(i))^2
+        @test width(i) <= DyadicReal(1, p)
+        @test refine!(r; precision = p, max_iter = 0) == i
+    end
+    check_value(refine!(r*r), 2, 53)
+    # This extension never settles the sign at the exact root.
+    uncertain(x) = x == DyadicInterval(1) ? DyadicInterval(-1, 1) : x - 1
+    check_value(refine!(bracketed_root(uncertain, dom)), 1, 53)
+end
+
+@testset "Interval Newton and fallback" begin
+    dom = DyadicInterval(1, 2)
+    f(x) = x^2 - 2
+    plain = bracketed_root(f, dom)
+    fast = bracketed_root(f, dom; derivative = x -> 2*x)
+    fallback = bracketed_root(f, dom; derivative = x -> DyadicInterval(0, 4))
+    for root in (plain, fast, fallback)
+        i = refine!(root; precision = 256)
+        @test Rational(low(i))^2 <= 2 <= Rational(high(i))^2
+        @test width(i) <= DyadicReal(1, 256)
+    end
+    @test fast.contractions > 0
+    @test fast.subdivisions + fast.contractions < plain.subdivisions
+    @test fallback.contractions == 0
+    @test fallback.subdivisions == plain.subdivisions
+    tiny = DyadicReal(1, 200)
+    ill = bracketed_root(x -> tiny * (3*x - 1), DyadicInterval(0, 1);
+        derivative = x -> 3*tiny)
+    check_value(refine!(ill; precision = 256), 1//3, 256)
+    special = bracketed_root(f, dom; contractor = x -> DyadicInterval(DyadicReal(5, 2), DyadicReal(3, 1)))
+    i = refine!(special)
+    @test special.contractions == 1
+    @test Rational(low(i))^2 <= 2 <= Rational(high(i))^2
+    @test_throws ArgumentError refine!(bracketed_root(f, dom; contractor = x -> DyadicInterval(0)))
+end
