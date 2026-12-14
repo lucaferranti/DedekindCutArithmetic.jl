@@ -177,3 +177,34 @@ end
         @test DCA._target(bits + 1) < diameter <= DCA._target(bits)
     end
 end
+
+@testset "Directed search ranges" begin
+    h = (big(1) << 300) + 3
+    for (a, b) in ((-7, -2), (-3, 5), (0, 0), (1, 7)),
+            (c, d) in ((-h, -3), (3, h)), p in (12, 256)
+        x, y = DyadicInterval(a, b), DyadicInterval(c, d)
+        q = /(x, y; precision = p)
+        lo, hi = extrema(n // m for n in (a, b), m in (c, d))
+        @test Rational(low(q)) <= lo <= hi <= Rational(high(q))
+        @test lo <= 0 || q.lo > 0
+        @test hi >= 0 || q.hi < 0
+        @test y == DyadicInterval(c, d)
+        @test inv(y; precision = p) == /(DyadicInterval(1), y; precision = p)
+    end
+    @test DyadicInterval(3) / DyadicInterval(3) == DyadicInterval(1)
+    @test DyadicInterval(3) / DyadicInterval(-3) == DyadicInterval(-1)
+    for i in (DyadicInterval(-1, 1), DyadicInterval(0, 2), DyadicInterval(-2, 0))
+        @test_throws DomainError DyadicInterval(1)/i
+        task_local_storage(DCA._precision_key, 53) do
+            @test_throws DCA.UncertainDivisor DyadicInterval(1)/i
+            @test_throws DomainError inv(DyadicInterval(0))
+        end
+    end
+    for (a, b) in ((-h, -3), (-h, 3), (-1, h), (0, h), (3, h))
+        x = DyadicInterval(a, b)
+        y = DyadicInterval(a <= 0 <= b ? 0 : min(a^2, b^2), max(a^2, b^2))
+        @test x^2 == y
+        @test dual(x)^2 == dual(y)
+        @test x == DyadicInterval(a, b)
+    end
+end

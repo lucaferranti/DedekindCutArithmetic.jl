@@ -164,6 +164,15 @@ end
 
 function Base.:^(i::DyadicInterval, p::Int64; precision = 53)
     p < 0 && throw(ArgumentError("Negative exponents not supported yet"))
+    if p == 2
+        # Square the extremal distances from zero exactly, preserving duals.
+        isbackward(i) && return dual(dual(i)^2)
+        a, b = i.lo, i.hi
+        a >= 0 && return DyadicInterval(_mul(a, a), _mul(b, b))
+        b <= 0 && return DyadicInterval(_mul(b, b), _mul(a, a))
+        far = max(-a, b)
+        return DyadicInterval(Arf(0), _mul(far, far))
+    end
     lo, hi = low(i), high(i)
     isodd(p) && return DyadicInterval(lo^p, hi^p)
     lop, hip = if lo >= 0
@@ -177,24 +186,40 @@ end
 # An outer evaluation in a quantifier can retry the operation on a tighter box.
 struct UncertainDivisor <: Exception end
 
-function Base.inv(i::DyadicInterval; precision = _working_precision())
-    if 0 ∈ i
-        if low(i) != high(i) && haskey(task_local_storage(), _precision_key)
+function _check_divisor(i)
+    if i.lo <= 0 <= i.hi || i.hi <= 0 <= i.lo
+        if i.lo != i.hi && haskey(task_local_storage(), _precision_key)
             throw(UncertainDivisor())
         end
         throw(DomainError(i, "Interval contains 0"))
     end
-    # A single ball around a wide positive interval may include zero.
-    # Inversion is decreasing on either component of its domain.
-    p = max(2, precision + 4)
-    lo = Arblib.lbound(inv(Arb(i.hi; prec = p)))
-    hi = Arblib.ubound(inv(Arb(i.lo; prec = p)))
+end
+
+# Round only the final quotients. A ball conversion can lose the sign of a
+# wide divisor, and multiplying by a rounded reciprocal can lose exact hits.
+function _quotient_bounds(a, b, c, d, precision)
+    p = max(2, Base.checked_add(precision, 4))
+    lo, hi = Arf(; prec = p), Arf(; prec = p)
+    Arblib.div!(lo, a, b; prec = p, rnd = RoundDown)
+    Arblib.div!(hi, c, d; prec = p, rnd = RoundUp)
     return DyadicInterval(lo, hi)
 end
 
-function Base.:/(i1::DyadicInterval, i2::DyadicInterval; precision = _working_precision())
-    # TODO: could maybe be faster?
-    i1 * inv(i2; precision)
+function Base.inv(i::DyadicInterval; precision = _working_precision())
+    _check_divisor(i)
+    u = Arf(1)
+    return _quotient_bounds(u, i.hi, u, i.lo, precision)
+end
+
+function Base.:/(x::DyadicInterval, y::DyadicInterval; precision = _working_precision())
+    # Keep generalized interval multiplication for improper operands.
+    (isbackward(x) || isbackward(y)) && return x * inv(y; precision)
+    _check_divisor(y)
+    # Division reverses numerator order for negative divisors. For a fixed
+    # numerator the quotient decreases with the divisor iff it is positive.
+    a, b = y.lo > 0 ? (x.lo, x.hi) : (x.hi, x.lo)
+    return _quotient_bounds(a, a >= 0 ? y.hi : y.lo,
+        b, b >= 0 ? y.lo : y.hi, precision)
 end
 
 ###############

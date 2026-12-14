@@ -255,7 +255,11 @@ best point found and the upper bounds on the remaining boxes. Here the
 maximizing point is `1//3` and the value is `2`. Subdivision approaches the
 value without needing to hit the maximizing point exactly.
 
-By default the solver tries ForwardDiff to prove monotonicity on each box.
+The solver first discards boxes whose upper bound cannot improve on the
+best known value. It then tries the midpoint. If the remaining gap is within
+the requested tolerance, the solver skips differentiation and retains any
+unresolved box for tighter requests. Otherwise, by default it tries
+ForwardDiff to prove monotonicity.
 Use this only when differentiation through your interval code encloses the
 derivative. You can supply a certified `derivative=X -> ...` yourself or
 disable the shortcut with `derivative=nothing`.

@@ -34,7 +34,9 @@ compact interval. Supply a convergent outer interval extension `f(box)`,
 including on singleton boxes. The callback and any captured values must
 continue to describe the same function across requests.
 
-By default, use ForwardDiff when supported to prove monotonicity. Its result
+Try the midpoint first. If the upper bound still exceeds the best witness
+by more than the requested tolerance, use ForwardDiff by default when
+supported to prove monotonicity. Its result
 must enclose the derivative over the whole box. Pass `derivative=nothing`
 for subdivision alone or supply a certified `derivative(box)` instead.
 Each solver round evaluates one pending box or its two halves. Subsequent
@@ -59,27 +61,16 @@ function _maximum_endpoint(s, box, p, budget)
     return nothing
 end
 
-function _assess(s, box, inherited, p, budget)
+function _assess(s, box, inherited, p, target, budget)
     range = _solver_range(s.f, box, p, budget)
     upper = inherited
     if !isnothing(range)
         upper = isnothing(upper) ? range.hi : min(upper, range.hi)
-        if !isnothing(s.lower) && upper <= s.lower
-            return MaximumBox(box, upper, p, nothing)
-        end
+    end
+    if !isnothing(upper) && !isnothing(s.lower) && upper <= s.lower
+        return MaximumBox(box, upper, p, nothing)
     end
 
-    # On a monotone box only its maximizing endpoint needs to survive.
-    if box.lo != box.hi && (isnothing(range) || range.lo != range.hi)
-        endpoint = _maximum_endpoint(s, box, p, budget)
-        if !isnothing(endpoint)
-            box = DyadicInterval(endpoint)
-            range = _solver_range(s.f, box, p, budget)
-            if !isnothing(range)
-                upper = isnothing(upper) ? range.hi : min(upper, range.hi)
-            end
-        end
-    end
     x = _midpoint(box)
     point = box.lo == box.hi || (!isnothing(range) && range.lo == range.hi) ?
         range : _solver_range(s.f, DyadicInterval(x), p, budget)
@@ -90,6 +81,15 @@ function _assess(s, box, inherited, p, budget)
         if isnothing(s.lower) || lower > s.lower
             s.lower = lower
             s.witness = x
+        end
+    end
+    # Keep a box settled only to tolerance available for tighter requests.
+    # A monotonicity proof lets us replace an unresolved box by one point.
+    if box.lo != box.hi && !isnothing(s.derivative) &&
+            (isnothing(upper) || isnothing(s.lower) || _sub(upper, s.lower) > target)
+        endpoint = _maximum_endpoint(s, box, p, budget)
+        if !isnothing(endpoint)
+            return _assess(s, DyadicInterval(endpoint), upper, p, target, budget)
         end
     end
     return MaximumBox(box, upper, p, isnothing(point) ? nothing : _width(point))
@@ -127,7 +127,7 @@ function _approximate(s::MaximumCut, precision, budget)
         boxes = refresh ? (b.domain,) : split(b.domain)
         extra = loose ? Int(exponent(b.point_width)) + precision + 4 : 1
         work = max(p, b.precision + extra)
-        children = map(box -> _assess(s, box, b.upper, work, budget), boxes)
+        children = map(box -> _assess(s, box, b.upper, work, target, budget), boxes)
         pop!(s.pending)
         for child in children
             _enqueue!(s, child)

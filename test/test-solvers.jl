@@ -164,3 +164,37 @@ end
         @test refine!(r; max_iter = 2) == DyadicInterval(value)
     end
 end
+
+@testset "Maximum tries the midpoint before differentiating" begin
+    for auto in (true, false)
+        calls, derivatives = Ref(0), Ref(0)
+        f = x -> begin
+            x isa DyadicInterval ? (calls[] += 1) : (derivatives[] += 1)
+            1 - x^4
+        end
+        df = x -> (derivatives[] += 1; -4*x^3)
+        peak = maximum(f, DyadicInterval(-1, 1); derivative = auto ? :auto : df)
+        @test refine!(peak; max_iter = 1) == DyadicInterval(1)
+        @test iszero(peak.witness)
+        @test isempty(peak.pending)
+        @test refine!(peak; precision = 1024, max_iter = 0) == DyadicInterval(1)
+        @test calls[] == 2
+        @test derivatives[] == 0
+    end
+
+    # A midpoint within tolerance settles this request only. The next one
+    # needs the derivative to certify the endpoint in a single round.
+    calls, derivatives = Ref(0), Ref(0)
+    slope = x -> (derivatives[] += 1; 1)
+    peak = maximum(x -> (calls[] += 1; x), DyadicInterval(0, DyadicReal(1, 8));
+        derivative = slope)
+    i = refine!(peak; precision = 9, max_iter = 1)
+    check_value(i, 1//256, 9)
+    @test derivatives[] == 0
+    @test length(peak.pending) == 1
+    @test refine!(peak; precision = 9) == i
+    @test calls[] == 2
+    @test refine!(peak; precision = 53, max_iter = 1) == DyadicInterval(DyadicReal(1, 8))
+    @test derivatives[] == 1
+    @test calls[] == 5
+end
