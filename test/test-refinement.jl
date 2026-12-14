@@ -2,6 +2,10 @@ using DedekindCutArithmetic
 using Test
 
 @testset "Rational enclosures and float conversion" begin
+    @test_throws DivideError RationalCauchyCut(1, 0)
+    @test_throws DivideError RationalCauchyCut(0, 0)
+    @test_throws DivideError RationalCauchyCut(1 // 0)
+
     for p in (0, 1, 7, 53, 128), (n, d) in ((1, 3), (-1, 3), (1, -3), (-1, -3))
 
         q = n // d
@@ -24,6 +28,20 @@ using Test
     @test Rational(low(from_text)) <= 1 // 10 <= Rational(high(from_text))
     @test high(from_text) < low(from_float)
     @test_throws DomainError RationalCauchyCut(Inf)
+end
+
+@testset "Negative integer powers" begin
+    n = -2
+    for power in (x -> x^n, x -> x^(-2))
+        q = RationalCauchyCut(1, 3)
+        y = power(q - q + DyadicReal(1, 100))
+        @test refine!(y; max_iter = 0) === Unresolved(nothing)
+        i = refine!(y)
+        @test Rational(low(i)) <= big(1) << 200 <= Rational(high(i))
+        @test width(i) <= DyadicReal(1, 53)
+        @test_throws DomainError refine!(power(RationalCauchyCut(0, 1)))
+    end
+    @test refine!(RationalCauchyCut(1, 1)^typemin(Int)) == DyadicInterval(1)
 end
 
 @testset "Bounded refinement" begin

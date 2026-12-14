@@ -8,21 +8,25 @@ function _range_enclosure(x::Composite, p, budget)
     return _interval(_ball(x, max(2, p), budget, BallPass()))
 end
 
-function _monotone_endpoint(dom, f, universal, p, budget)
-    d = try
-        ForwardDiff.derivative(f, dom)
+function _auto_slope(dom, f, p, budget)
+    # ForwardDiff.derivative also returns zero when a callback drops the dual.
+    # Only use a zero slope as proof of constancy when the dual survived.
+    T = typeof(ForwardDiff.Tag(f, typeof(dom)))
+    y = try
+        f(ForwardDiff.Dual{T}(dom, one(dom)))
     catch err
         # A callback may supply an interval extension without supporting dual numbers.
         err isa Union{MethodError, UncertainDivisor} || rethrow()
         return nothing
     end
-    slope = _range_enclosure(d, p, budget)
+    y isa ForwardDiff.Dual{T} || return nothing
+    return _range_enclosure(ForwardDiff.partials(y, 1), p, budget)
+end
+
+function _monotone_endpoint(dom, slope, universal)
     isnothing(slope) && return nothing
-    if low(slope) >= 0 && high(slope) > 0
-        return universal ? high(dom) : low(dom)
-    elseif high(slope) <= 0 && low(slope) < 0
-        return universal ? low(dom) : high(dom)
-    end
+    slope.lo >= 0 && return universal ? dom.hi : dom.lo
+    slope.hi <= 0 && return universal ? dom.lo : dom.hi
     return nothing
 end
 
@@ -51,7 +55,7 @@ function _check_box(dom, f, universal, p, budget)
     box === universal && return box, false
     isnothing(point) && return nothing, true
 
-    endpoint = _monotone_endpoint(dom, f, universal, p, budget)
+    endpoint = _monotone_endpoint(dom, _auto_slope(dom, f, p, budget), universal)
     isnothing(endpoint) && return nothing, false
     extreme = sign_at(DyadicInterval(endpoint))
     return extreme, isnothing(extreme)
@@ -103,10 +107,8 @@ function _advance_box!(s::QuantifiedSearch, budget)
     end
     p = box.precision
     result, uncertain = try
-        _with_queries(box.queries) do
-            task_local_storage(_precision_key, p) do
-                _check_box(box.domain, s.f, s.universal, p, budget)
-            end
+        _with_callback(budget; precision = p, queries = box.queries) do
+            _check_box(box.domain, s.f, s.universal, p, budget)
         end
     catch err
         err isa UndecidedComparison || rethrow()
@@ -156,48 +158,47 @@ function advance!(s::QuantifiedSearch; max_iter::Integer = 1)
     end
 end
 
-# Rebuilding a dyadic threshold produces a new BigInt with the same value.
-# Compare those captures exactly. Other captured objects keep their identity.
+# Only Boolean callbacks need matching. A cut returning a QuantifiedSearch
+# directly already owns its continuation. On replay, a rebuilt threshold
+# may have a fresh BigInt. Compare only these exact captures by value.
 _same_capture(a, b) = a === b
 _same_capture(a::T, b::T) where {T <: Union{DyadicReal, DyadicInterval, BigInt}} = a == b
 function _same_callback(f::F, g::F) where {F}
     f === g && return true
     ismutabletype(F) && return false
-    return all(i -> isdefined(f, i) && isdefined(g, i) &&
-                    _same_capture(getfield(f, i), getfield(g, i)), 1:fieldcount(F))
+    for i in 1:fieldcount(F)
+        isdefined(f, i) && isdefined(g, i) || return false
+        _same_capture(getfield(f, i), getfield(g, i)) || return false
+    end
+    return true
 end
 _same_callback(f, g) = false
 
 function _pending_query!(pending, query, dom, f, precision)
     pending.cursor += 1
     k = pending.cursor
-    changed = k <= length(pending.searches)
-    if changed
-        old = pending.searches[k]
-        if _same_callback(old.f, f) && old.domain == dom &&
-           old.universal == (query === forall) && old.initial_precision == precision
-            return old, false
-        end
+    old = get(pending.searches, k, nothing)
+    if !isnothing(old) && old.universal == (query === forall) &&
+            old.initial_precision == precision && old.domain == dom && _same_callback(old.f, f)
+        return old, false
     end
     s = QuantifiedSearch(query, dom, f; precision)
-    if changed
-        pending.searches[k] = s
-    else
+    if isnothing(old)
         push!(pending.searches, s)
+    else
+        pending.searches[k] = s
     end
-    return s, changed
+    return s, !isnothing(old)
 end
 
-function _quantify(dom, f, universal, precision)
-    query = universal ? forall : exists
-    pending = get(task_local_storage(), _queries_key, nothing)
-    if isnothing(pending)
+function _quantify(query, dom, f, precision)
+    budget = _context()
+    if isnothing(budget) || isnothing(budget.queries)
         s = QuantifiedSearch(query, dom, f; precision)
         answer = advance!(s; max_iter = typemax(Int))
     else
         # The enclosing probe or box already pays for this bounded evaluation.
-        s, changed = _pending_query!(pending, query, dom, f, precision)
-        budget = task_local_storage(_budget_key)
+        s, changed = _pending_query!(budget.queries, query, dom, f, precision)
         answer = _advance_box!(s, budget)
         if changed && ismissing(answer)
             # Opaque captures can be freshly allocated on each call. Recompute
@@ -219,7 +220,7 @@ supports ForwardDiff on intervals, its derivative must enclose the derivative
 throughout the box for the monotonicity shortcut.
 """
 function exists(dom::DyadicInterval, f::Function; precision = _working_precision())::Bool
-    return _quantify(dom, f, false, precision)
+    return _quantify(exists, dom, f, precision)
 end
 
 """
@@ -231,5 +232,5 @@ point with a nonnegative lower bound certifies a counterexample. The same
 interval and derivative extension requirements as [`exists`](@ref) apply.
 """
 function forall(dom::DyadicInterval, f::Function; precision = _working_precision())::Bool
-    return _quantify(dom, f, true, precision)
+    return _quantify(forall, dom, f, precision)
 end

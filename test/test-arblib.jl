@@ -167,6 +167,19 @@ end
     end
 end
 
+@testset "Nonfinite attempts preserve the best enclosure" begin
+    # Simulate an operation that fails to obtain a finite bound at higher precision.
+    f(x) = precision(x) < 80 ? x : inv(zero(x))
+    y = DCA.UnaryCompositeCut(f, RationalCauchyCut(1, 3))
+    @test refine!(y; precision = 100, max_iter = 0) === Unresolved(nothing)
+    @test isnothing(y.cache.best)
+    first = refine!(y; precision = 32)
+    @test Rational(low(first)) <= 1//3 <= Rational(high(first))
+    failed = refine!(y; precision = 100, max_iter = 1)
+    @test failed isa Unresolved && failed.enclosure == first
+    @test refine!(y; precision = 32, max_iter = 0) == first
+end
+
 @testset "Certified cache accuracy" begin
     scratch = Arblib.Arf()
     @test DCA._ball_accuracy(Arblib.Arb(1), scratch) == typemax(Int)
@@ -195,10 +208,9 @@ end
     @test DyadicInterval(3) / DyadicInterval(-3) == DyadicInterval(-1)
     for i in (DyadicInterval(-1, 1), DyadicInterval(0, 2), DyadicInterval(-2, 0))
         @test_throws DomainError DyadicInterval(1)/i
-        task_local_storage(DCA._precision_key, 53) do
-            @test_throws DCA.UncertainDivisor DyadicInterval(1)/i
-            @test_throws DomainError inv(DyadicInterval(0))
-        end
+        s = QuantifiedSearch(exists, i, x -> DyadicInterval(1)/i)
+        @test ismissing(advance!(s))
+        @test_throws DomainError advance!(QuantifiedSearch(exists, i, x -> inv(DyadicInterval(0))))
     end
     for (a, b) in ((-h, -3), (-h, 3), (-1, h), (0, h), (3, h))
         x = DyadicInterval(a, b)

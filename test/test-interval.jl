@@ -53,11 +53,12 @@ end
     @test !(DyadicInterval(0, 2) < DyadicInterval(1, 3))
     @test !(DyadicInterval(1, 3) > DyadicInterval(0, 2))
 
-    @test DyadicInterval(1, 2)^2 == DyadicInterval(1, 4)
-    @test DyadicInterval(3, 2)^2 == DyadicInterval(9, 4)
-    @test DyadicInterval(-3, 2)^2 == DyadicInterval(0, 9)
-    @test DyadicInterval(2, -3)^2 == DyadicInterval(9, 0)
-    @test DyadicInterval(-3, -2)^2 == DyadicInterval(4, 9)
+    for p in (0, 2, 4), (a, b) in ((1, 2), (-3, -2), (-3, 2), (-1, 3), (0, 0))
+        i = DyadicInterval(a, b)
+        lo, hi = extrema(x^p for x in a:b)
+        @test i^p == DyadicInterval(lo, hi)
+        @test dual(i)^p == DyadicInterval(hi, lo)
+    end
 
     @test DyadicInterval(-2, 2)^3 == DyadicInterval(-8, 8)
     @test DyadicInterval(2, -2)^3 == DyadicInterval(8, -8)

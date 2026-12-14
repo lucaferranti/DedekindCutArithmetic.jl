@@ -5,6 +5,12 @@ Refinement rounds outward on the requested dyadic grid.
 struct RationalCauchyCut <: AbstractCut
     num::BigInt
     den::BigInt
+
+    function RationalCauchyCut(num, den)
+        den = convert(BigInt, den)
+        iszero(den) && throw(DivideError())
+        new(num, den)
+    end
 end
 
 RationalCauchyCut(x::Rational) = RationalCauchyCut(numerator(x), denominator(x))
@@ -56,10 +62,10 @@ CutProbe(x) = CutProbe(x, PendingQueries(), nothing, 1, missing)
 mutable struct BracketSide
     next_point::DyadicReal
     pending::Vector{CutProbe}
-    revisit::Bool
+    revisits_left::Int
     bound::Union{Nothing, DyadicReal}
 end
-BracketSide(direction, bound) = BracketSide(DyadicReal(direction), CutProbe[], false, bound)
+BracketSide(direction, bound) = BracketSide(DyadicReal(direction), CutProbe[], 0, bound)
 
 const CutPredicate = FunctionWrapper{Union{Bool, Missing, AbstractQuantifiedSearch},
     Tuple{AbstractDedekindReal}}
@@ -103,7 +109,9 @@ function _probe!(probe, predicate, budget)
     probe.answer = try
         _with_budget(min(probe.allowance, budget.remaining)) do inner
             if isnothing(probe.search)
-                result = _with_queries(() -> predicate(probe.point), probe.queries)
+                result = _with_callback(inner; queries = probe.queries) do
+                    predicate(probe.point)
+                end
                 result isa AbstractQuantifiedSearch || return result
                 probe.search = result
             end
@@ -121,14 +129,16 @@ end
 
 function _discover_side!(side, predicate, budget)
     !isnothing(side.bound) && return
-    probe = if side.revisit && !isempty(side.pending)
+    probe = if side.revisits_left > 0
+        side.revisits_left -= 1
         popfirst!(side.pending)
     else
+        # Give each older probe one turn before expanding again.
+        side.revisits_left = length(side.pending)
         fresh = CutProbe(side.next_point)
         side.next_point = side.next_point << 1
         fresh
     end
-    side.revisit = !side.revisit
     answer = _probe!(probe, predicate, budget)
     if ismissing(answer)
         push!(side.pending, probe)
@@ -186,8 +196,6 @@ function _approximate(d::DedekindCut, precision, budget)
     end
     return d.mpa
 end
-
-include("balls.jl")
 
 ##################
 # Real interface #
@@ -248,4 +256,7 @@ for op in (:<, :>, :<=, :>=)
 end
 
 Base.sqrt(a::AbstractDedekindReal) = UnaryCompositeCut(sqrt, a)
-Base.:^(x::AbstractCut, p::Integer) = UnaryCompositeCut(Base.Fix2(^, p), x)
+function Base.:^(x::AbstractCut, p::Integer)
+    p < 0 && return inv(x)^Base.uabs(p)
+    return UnaryCompositeCut(Base.Fix2(^, p), x)
+end

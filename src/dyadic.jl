@@ -13,8 +13,6 @@ function Base.show(io::IO, ::MIME"text/plain", d::DyadicReal)
     print(io, float(d))
 end
 
-@inline ilog2(x::BigInt) = Base.GMP.MPZ.sizeinbase(x, 2) - 1
-
 ###############
 # Conversions #
 ###############

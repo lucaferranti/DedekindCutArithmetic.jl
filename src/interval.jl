@@ -162,25 +162,18 @@ function Base.:*(d1::DyadicInterval, d2::DyadicInterval; precision = DEFAULT_PRE
     end
 end
 
-function Base.:^(i::DyadicInterval, p::Int64; precision = 53)
+function Base.:^(i::DyadicInterval, p::Int64; precision = DEFAULT_PRECISION)
     p < 0 && throw(ArgumentError("Negative exponents not supported yet"))
-    if p == 2
-        # Square the extremal distances from zero exactly, preserving duals.
-        isbackward(i) && return dual(dual(i)^2)
-        a, b = i.lo, i.hi
-        a >= 0 && return DyadicInterval(_mul(a, a), _mul(b, b))
-        b <= 0 && return DyadicInterval(_mul(b, b), _mul(a, a))
-        far = max(-a, b)
-        return DyadicInterval(Arf(0), _mul(far, far))
-    end
-    lo, hi = low(i), high(i)
-    isodd(p) && return DyadicInterval(lo^p, hi^p)
-    lop, hip = if lo >= 0
-        hi >= 0 ? (lo^p, hi^p) : (max(hi^p, lo^p), zero(DyadicReal))
-    else
-        hi >= 0 ? (zero(DyadicReal), max(hi^p, lo^p)) : (hi^p, lo^p)
-    end
-    DyadicInterval(lop, hip)
+    iszero(p) && return one(i)
+    isodd(p) && return DyadicInterval(low(i)^p, high(i)^p)
+    isbackward(i) && return dual(dual(i)^p)
+
+    # Even powers increase with distance from zero.
+    power(x) = p == 2 ? _mul(x, x) : _arf(DyadicReal(x)^p)
+    a, b = i.lo, i.hi
+    a >= 0 && return DyadicInterval(power(a), power(b))
+    b <= 0 && return DyadicInterval(power(b), power(a))
+    return DyadicInterval(Arf(0), power(max(-a, b)))
 end
 
 # An outer evaluation in a quantifier can retry the operation on a tighter box.
@@ -188,7 +181,7 @@ struct UncertainDivisor <: Exception end
 
 function _check_divisor(i)
     if i.lo <= 0 <= i.hi || i.hi <= 0 <= i.lo
-        if i.lo != i.hi && haskey(task_local_storage(), _precision_key)
+        if i.lo != i.hi && !isnothing(_range_precision())
             throw(UncertainDivisor())
         end
         throw(DomainError(i, "Interval contains 0"))

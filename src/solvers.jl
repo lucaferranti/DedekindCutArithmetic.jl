@@ -2,7 +2,7 @@
 # Run both eager interval operations and lazy children at the solver's precision.
 function _solver_range(f, box, p, budget)
     try
-        return task_local_storage(_precision_key, p) do
+        return _with_callback(budget; precision = p) do
             _range_enclosure(f(box), p, budget)
         end
     catch err
@@ -49,17 +49,17 @@ end
 
 function _maximum_endpoint(s, box, p, budget)
     isnothing(s.derivative) && return nothing
-    if s.derivative === :auto
-        return task_local_storage(_precision_key, p) do
-            _monotone_endpoint(box, s.f, true, p, budget)
+    slope = if s.derivative === :auto
+        _with_callback(budget; precision = p) do
+            _auto_slope(box, s.f, p, budget)
         end
+    else
+        _solver_range(s.derivative, box, p, budget)
     end
-    slope = _solver_range(s.derivative, box, p, budget)
-    isnothing(slope) && return nothing
-    slope.lo >= 0 && return box.hi
-    slope.hi <= 0 && return box.lo
-    return nothing
+    return _monotone_endpoint(box, slope, true)
 end
+
+_dominated(s, upper) = !isnothing(upper) && !isnothing(s.lower) && upper <= s.lower
 
 function _assess(s, box, inherited, p, target, budget)
     range = _solver_range(s.f, box, p, budget)
@@ -67,7 +67,7 @@ function _assess(s, box, inherited, p, target, budget)
     if !isnothing(range)
         upper = isnothing(upper) ? range.hi : min(upper, range.hi)
     end
-    if !isnothing(upper) && !isnothing(s.lower) && upper <= s.lower
+    if _dominated(s, upper)
         return MaximumBox(box, upper, p, nothing)
     end
 
@@ -92,6 +92,9 @@ function _assess(s, box, inherited, p, target, budget)
             return _assess(s, DyadicInterval(endpoint), upper, p, target, budget)
         end
     end
+    # An unfinished child can dominate the point width. Retry this box
+    # before using that width to estimate the rounding error.
+    iszero(budget.remaining) && return MaximumBox(box, upper, -1, nothing)
     return MaximumBox(box, upper, p, isnothing(point) ? nothing : _width(point))
 end
 
@@ -116,7 +119,8 @@ function _approximate(s::MaximumCut, precision, budget)
     while true
         bounds = _maximum_bounds(s)
         !isnothing(bounds) && _width(bounds) <= target && return bounds
-        _take_step!(budget) || return bounds
+        iszero(budget.remaining) && return bounds
+        before = budget.remaining
         b = last(s.pending)
         # Re-evaluate old bounds at the new accuracy before subdividing.
         # This matters for captured constants and singleton domains.
@@ -128,12 +132,15 @@ function _approximate(s::MaximumCut, precision, budget)
         extra = loose ? Int(exponent(b.point_width)) + precision + 4 : 1
         work = max(p, b.precision + extra)
         children = map(box -> _assess(s, box, b.upper, work, target, budget), boxes)
+        # A nested refinement can spend the round's step.
+        budget.remaining == before && _take_step!(budget)
         pop!(s.pending)
-        for child in children
-            _enqueue!(s, child)
+        # Dominated boxes form a prefix of the sorted queue.
+        while !isempty(s.pending) && _dominated(s, first(s.pending).upper)
+            popfirst!(s.pending)
         end
-        if !isnothing(s.lower)
-            filter!(b -> isnothing(b.upper) || b.upper > s.lower, s.pending)
+        for child in children
+            _dominated(s, child.upper) || _enqueue!(s, child)
         end
     end
 end
@@ -232,7 +239,7 @@ end
 function _root_step!(s, p, budget)
     box = s.bracket
     if !isnothing(s.contractor)
-        image = task_local_storage(() -> s.contractor(box), _precision_key, p)
+        image = _with_callback(() -> s.contractor(box), budget; precision = p)
         _contract!(s, image) && return true
     end
     m = _midpoint(box)
@@ -280,13 +287,14 @@ end
 
 function _approximate(s::BracketedRoot, precision, budget)
     target = _target(precision)
-    s.precision = max(s.precision, precision + 8)
-    while isnothing(s.left_sign)
-        _take_step!(budget) || return nothing
-        _certify_bracket!(s, s.precision, budget) || (s.precision += 32)
+    while budget.remaining > 0 && (isnothing(s.left_sign) || _width(s.bracket) > target)
+        before = budget.remaining
+        s.precision = max(s.precision, precision + 8)
+        progressed = isnothing(s.left_sign) ? _certify_bracket!(s, s.precision, budget) :
+            _root_step!(s, s.precision, budget)
+        # If nested work exhausted the budget, resume at the same precision.
+        !progressed && budget.remaining > 0 && (s.precision += 32)
+        budget.remaining == before && _take_step!(budget)
     end
-    while _width(s.bracket) > target && _take_step!(budget)
-        _root_step!(s, s.precision, budget) || (s.precision += 32)
-    end
-    return s.bracket
+    return isnothing(s.left_sign) ? nothing : s.bracket
 end

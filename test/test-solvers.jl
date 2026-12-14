@@ -68,6 +68,59 @@ end
         derivative = x -> 1 - 2*x); max_iter = 2), 1//4, 53)
 end
 
+@testset "Maximum slopes and queue pruning" begin
+    dom = DyadicInterval(0, 1)
+    for derivative in (:auto, x -> 0)
+        m = maximum(x -> x - x, dom; derivative)
+        @test refine!(m; max_iter = 1) == DyadicInterval(0)
+        @test isempty(m.pending)
+    end
+
+    # A better witness in the right half eliminates the queued left half.
+    m = maximum(x -> 3x + 2*(x - x), dom; derivative = nothing)
+    @test refine!(m; max_iter = 2) isa Unresolved
+    @test length(m.pending) == 2
+    @test refine!(m; max_iter = 1) isa Unresolved
+    @test all(b -> b.upper > m.lower, m.pending)
+    check_value(refine!(m; precision = 12), 3, 12)
+
+    # Equal upper bounds must give both siblings a turn before grandchildren.
+    loose(x) = width(x) >= DyadicReal(1, 2) ? DyadicInterval(-1, 1) : x - x
+    m = maximum(loose, dom; derivative = nothing)
+    @test refine!(m; max_iter = 4) isa Unresolved
+    @test length(m.pending) == 4
+    @test all(b -> width(b.domain) == DyadicReal(1, 2), m.pending)
+end
+
+@testset "One-step solver requests share work with captured cuts" begin
+    dom = DyadicInterval(0, 1)
+    for (solver, value) in ((maximum, 2//3), (bracketed_root, 1//3))
+        c = DedekindCut(x -> 3x < 1, x -> 3x > 1, dom)
+        s = solver(x -> x - c, dom)
+        @test refine!(s; precision = 12, max_iter = 0) === Unresolved(nothing)
+        @test c.mpa == dom
+        for _ in 1:100
+            refine!(s; precision = 12, max_iter = 1) isa DyadicInterval && break
+        end
+        check_value(refine!(s; precision = 12, max_iter = 0), value, 12)
+        check_value(refine!(s; precision = 32, max_iter = 100), value, 32)
+    end
+
+    # A pending endpoint proof needs more cut probes at the same precision.
+    c = DedekindCut(x -> 16x < 1, x -> 16x > 1, dom)
+    r = bracketed_root(x -> x - c, dom)
+    @test refine!(r; precision = 12, max_iter = 1) === Unresolved(nothing)
+    p = r.precision
+    @test refine!(r; precision = 12, max_iter = 1) === Unresolved(nothing)
+    @test r.precision == p
+
+    # The left endpoint sign really does need higher arithmetic precision.
+    tiny = RationalCauchyCut(1, big(1) << 100)
+    r = bracketed_root(x -> x - tiny, dom)
+    @test refine!(r; precision = 12, max_iter = 1) === Unresolved(nothing)
+    check_value(refine!(r; precision = 12, max_iter = 20), 1 // (big(1) << 100), 12)
+end
+
 @testset "Certified brackets and subdivision" begin
     dom = DyadicInterval(0, 2)
     @test_throws ArgumentError bracketed_root(identity, dual(dom))

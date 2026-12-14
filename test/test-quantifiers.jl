@@ -1,5 +1,7 @@
 using DedekindCutArithmetic
 using Test
+import ForwardDiff
+const DCA = DedekindCutArithmetic
 
 @testset "Universal quantifier" begin
     @test @∀ x ∈ [0, 1]:x > -1
@@ -67,6 +69,20 @@ end
     @test calls[] == 1
 end
 
+@testset "Certified zero slopes" begin
+    dom = DyadicInterval(0, 1)
+    @test advance!(QuantifiedSearch(exists, dom, x -> x - x)) === false
+    tiny = DyadicReal(1, 100)
+    @test advance!(QuantifiedSearch(forall, dom, x -> x - x - tiny)) === true
+
+    # Stripping the dual would give a spurious zero derivative. The right
+    # half contains a witness that the left endpoint cannot reveal.
+    f(x) = DyadicReal(3, 2) - ForwardDiff.value(x)
+    s = QuantifiedSearch(exists, dom, f)
+    @test ismissing(advance!(s))
+    @test advance!(s; max_iter = 10) === true
+end
+
 @testset "Resumable quantified search" begin
     dom = DyadicInterval(0, 1)
     for query in (exists, forall)
@@ -104,6 +120,35 @@ end
     @test advance!(s; max_iter = 3) === true
     @test count(==((0, 1//2)), seen) == 1
     @test_throws ArgumentError advance!(s; max_iter = -1)
+end
+
+@testset "Callback scope and query reuse" begin
+    dom = DyadicInterval(0, 1)
+    pending = DCA.PendingQueries()
+    DCA._with_budget(10) do ctx
+        function query(domain, threshold)
+            DCA._with_callback(ctx; precision = 17, queries = pending) do
+                exists(domain, x -> x - threshold)
+            end
+        end
+        @test query(dom, DyadicReal(2))
+        first_search = only(pending.searches)
+        @test query(dom, DyadicReal(4, 1))
+        @test only(pending.searches) === first_search
+        @test !query(dom, DyadicReal(-1))
+        @test query(DyadicInterval(-3, -2), DyadicReal(-1))
+
+        DCA._with_callback(ctx; precision = 17, queries = pending) do
+            inner = QuantifiedSearch(exists, dom, x -> error("stop"); precision = 80)
+            @test_throws ErrorException advance!(inner)
+            @test DCA._working_precision() == 17
+            @test ctx.queries === pending
+            @test isnothing(fetch(@async DCA._context()))
+        end
+        @test isnothing(ctx.queries)
+        @test isnothing(ctx.precision)
+    end
+    @test isnothing(DCA._context())
 end
 
 @testset "Nested searches and finite domains" begin

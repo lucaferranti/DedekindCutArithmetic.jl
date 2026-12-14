@@ -133,14 +133,20 @@ end
     @test 2 in tried
     @test low(c.mpa) <= 1 <= high(c.mpa)
 
-    # Even outward candidates with slow proofs get revisited.
+    # A slow proof must not wait for exponentially many new candidates.
     counts = Dict{Rational{BigInt}, Int}()
     function delayed(x)
         q = Rational(x)
         counts[q] = get(counts, q, 0) + 1
-        return counts[q] >= 3 ? x > 1 : missing
+        return counts[q] >= 12 ? x > 1 : missing
     end
     c = DedekindCut(x -> x < 1, delayed)
+    for _ in 1:100
+        refine!(c; max_iter = 1)
+        isnothing(c.mpa) || break
+    end
+    @test c.mpa == DyadicInterval(-1, 2)
+    @test length(counts) <= 13
     @test refine!(c; precision = 0, max_iter = 100) isa DyadicInterval
     @test low(c.mpa) <= 1 <= high(c.mpa)
 

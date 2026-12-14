@@ -89,7 +89,6 @@ _ball(x::DyadicReal, p, budget, pass) = Arb(_arf(x); prec = p)
 _ball(x::DyadicInterval, p, budget, pass) = _asball(x, p)
 function _ball(x::RationalCauchyCut, p, budget, pass)
     # Divide exact integers, including the rounding error in the radius.
-    iszero(x.den) && throw(DivideError())
     return Arb(x.num; prec = p) / Arb(x.den; prec = p)
 end
 function _ball(x, p, budget, pass)
@@ -109,7 +108,7 @@ function _compute(d::ReplayCut, p, budget, pass)
     any(isnothing, args) && return nothing
     y = d.kernel(args...)
     y isa Arb || throw(ArgumentError("a replay kernel must return an Arb enclosure"))
-    return isfinite(y) ? y : nothing
+    return y
 end
 
 function _compute(d::UnaryCompositeCut, p, budget, pass)
@@ -130,12 +129,15 @@ function _compute(d::UnaryCompositeCut, p, budget, pass)
 end
 
 function _compute(d::BinaryCompositeCut, p, budget, pass)
-    if !(d.f in (+, -, *, /))
-        b = _child_enclosure(d.child2, p, budget)
-        isnothing(b) && return nothing
-        a = _child_enclosure(d.child1, p, budget)
-        return isnothing(a) ? nothing : _asball(d.f(a, b; precision = p), p)
-    end
+    b = _child_enclosure(d.child2, p, budget)
+    isnothing(b) && return nothing
+    a = _child_enclosure(d.child1, p, budget)
+    return isnothing(a) ? nothing : _asball(d.f(a, b; precision = p), p)
+end
+
+const BallOperator = Union{typeof(+), typeof(-), typeof(*), typeof(/)}
+
+function _compute(d::BinaryCompositeCut{<:BallOperator}, p, budget, pass)
     b = _ball(d.child2, p, budget, pass)
     isnothing(b) && return nothing
     if d.f === (/) && Arblib.contains_zero(b)
@@ -159,8 +161,9 @@ end
 function _attempt!(d, p, budget, pass)
     cache = d.cache
     y = _compute(d, p, budget, pass)
+    (isnothing(y) || !isfinite(y)) && return nothing
     best = cache.best
-    if !isnothing(y) && (isnothing(best) || Arblib.radref(y) < Arblib.radref(best))
+    if isnothing(best) || Arblib.radref(y) < Arblib.radref(best)
         cache.accuracy = _ball_accuracy(y, pass.radius)
         cache.workprec = p
         cache.best = y

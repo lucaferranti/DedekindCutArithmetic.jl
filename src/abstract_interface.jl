@@ -34,21 +34,53 @@ end
 _enclosure(u::Unresolved) = u.enclosure
 _enclosure(i) = i
 
-mutable struct RefinementBudget
+# Quantifiers invoked by a Boolean predicate can yield at a box boundary.
+# Keep their certified work with the particular probe that invoked them.
+abstract type AbstractQuantifiedSearch end
+mutable struct PendingQueries
+    searches::Vector{AbstractQuantifiedSearch}
+    cursor::Int
+end
+PendingQueries() = PendingQueries(AbstractQuantifiedSearch[], 0)
+
+# Nested calls share the remaining steps. Precision and resumable queries
+# belong to the callback currently running in this task.
+mutable struct RefinementContext
     remaining::Int
+    precision::Union{Nothing, Int}
+    queries::Union{Nothing, PendingQueries}
 end
 
-const _precision_key = gensym(:working_precision)
-_working_precision() = get(task_local_storage(), _precision_key, DEFAULT_PRECISION)
+function _context()::Union{Nothing, RefinementContext}
+    return get(task_local_storage(), RefinementContext, nothing)
+end
 
-const _budget_key = gensym(:refinement_budget)
+function _range_precision()
+    ctx = _context()
+    return isnothing(ctx) ? nothing : ctx.precision
+end
+_working_precision() = something(_range_precision(), DEFAULT_PRECISION)
+
+function _with_callback(f, ctx; precision = ctx.precision, queries = nothing)
+    previous = ctx.precision, ctx.queries
+    ctx.precision = precision
+    if !isnothing(queries)
+        queries.cursor = 0
+        ctx.queries = queries
+    end
+    try
+        return f()
+    finally
+        ctx.precision, ctx.queries = previous
+    end
+end
 
 function _with_budget(f, max_iter::Integer)
     max_iter >= 0 || throw(ArgumentError("max_iter must be nonnegative"))
-    budget = get(task_local_storage(), _budget_key, nothing)
+    budget = _context()
     if isnothing(budget)
-        budget = RefinementBudget(max_iter)
-        return task_local_storage(() -> f(budget), _budget_key, budget)
+        budget = RefinementContext(max_iter, nothing, nothing)
+        return task_local_storage(() -> f(budget), RefinementContext, budget)
     end
 
     # A nested request (including one made by a cut predicate) can impose
@@ -67,21 +99,6 @@ function _take_step!(budget)
     iszero(budget.remaining) && return false
     budget.remaining -= 1
     return true
-end
-
-# Quantifiers invoked by a Boolean predicate can yield at a box boundary.
-# Keep their certified work with the particular probe that invoked them.
-abstract type AbstractQuantifiedSearch end
-const _queries_key = gensym(:pending_queries)
-mutable struct PendingQueries
-    searches::Vector{AbstractQuantifiedSearch}
-    cursor::Int
-end
-PendingQueries() = PendingQueries(AbstractQuantifiedSearch[], 0)
-
-function _with_queries(f, queries)
-    queries.cursor = 0
-    return task_local_storage(f, _queries_key, queries)
 end
 
 struct UndecidedComparison <: Exception end
