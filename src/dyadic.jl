@@ -13,8 +13,6 @@ function Base.show(io::IO, ::MIME"text/plain", d::DyadicReal)
     print(io, float(d))
 end
 
-@inline ilog2(x::BigInt) = Base.GMP.MPZ.sizeinbase(x, 2) - 1
-
 ###############
 # Conversions #
 ###############
@@ -28,7 +26,7 @@ function (::Type{T})(
     T(d.m // (big(1) << d.e), mode)
 end
 
-Rational(d::DyadicReal) = d.m // (big(1) << d.e)
+Base.Rational(d::DyadicReal) = d.m // (big(1) << d.e)
 
 ############
 # Rounding #
@@ -48,35 +46,15 @@ Base.ceil(::Type{BigInt}, d::DyadicReal) = get_mantissa(round(d, RoundUp))
 # Inexact operations #
 ######################
 
-function _inv(d::DyadicReal, ::RoundingMode{:Down}; precision = DEFAULT_PRECISION)
-    num = (big(1) << (d.e + precision)) ÷ d.m
-    DyadicReal(num - 1, precision)
-end
-
-function _inv(d::DyadicReal, ::RoundingMode{:Up}; precision = DEFAULT_PRECISION)
-    num = (big(1) << (d.e + precision)) ÷ d.m
-    DyadicReal(num + 1, precision)
-end
-
-function _inv(d::DyadicReal, ::RoundingMode{:Nearest}; precision = DEFAULT_PRECISION)
-    num = (big(1) << (d.e + precision)) ÷ d.m
-    DyadicReal(num, precision)
-end
-
 function Base.inv(
         d::DyadicReal; precision = DEFAULT_PRECISION)
     iszero(d) && throw(DomainError(d, "Division by zero"))
     RationalCauchyCut(big(1) << d.e, d.m)
-    # if iszero(abs(d.m) & (abs(d.m) - 1))
-    #     DyadicReal(big(1) << d.e, ilog2(d.m))
-    # else
-    #     _inv(d, r; precision)
-    # end
 end
 
 function Base.:/(
         d1::DyadicReal, d2::DyadicReal; precision = DEFAULT_PRECISION)
-    iszero(d2) && throw(DomainError(d, "Division by zero"))
+    iszero(d2) && throw(DomainError(d2, "Division by zero"))
     RationalCauchyCut((d1.m << d2.e) // (d2.m << d1.e))
 end
 
@@ -90,7 +68,7 @@ radius(c::DyadicReal) = zero(c)
 low(c::DyadicReal) = c
 high(c::DyadicReal) = c
 
-refine!(x::DyadicReal; kwargs...) = DyadicInterval(x)
+_approximate(x::DyadicReal, precision, budget) = DyadicInterval(x)
 
 ##########################
 # Arithmetic operations  #

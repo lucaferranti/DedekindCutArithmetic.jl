@@ -106,10 +106,22 @@ By default, this performs a *lazy* computation, that is, nothing has actually be
 refine!(my2) # uses 53 bits of precision by default
 ```
 
-The number can be queried at different precisions using the `precision` keyword. Refining to a precision `k` will produce a dyadic interval with width smaller than ``2^{-k}``.
+The number can be queried at different precisions using the `precision` keyword. Refining to a precision `k` on success produces a dyadic interval with width at most ``2^{-k}``.
 
 ```@repl tutorial1
 refine!(my2; precision=80)
+```
+
+A finite `max_iter` is shared across nested refinements. If the width target cannot be reached,
+`refine!` returns an [`Unresolved`](@ref) result. Access its interval through `result.enclosure`. For division by an exact real, refinement
+first tries to separate the divisor from zero. If the budget runs out before a finite quotient
+can be enclosed, `result.enclosure` is `nothing`. A certified zero divisor raises `DomainError`.
+For a bounded comparison, [`trycompare`](@ref) returns `true`, `false`, or `missing` if the bounds do not decide the relation.
+
+```@repl tutorial1
+result = refine!(DyadicInterval(0, 1); precision=8, max_iter=0)
+width(result.enclosure)
+trycompare(<, RationalCauchyCut(1, 3), RationalCauchyCut(1, 3); max_iter=4)
 ```
 
 It is worth mentioning that for printing, the expression is evaluated to 53 bits of precision (that is, same of a 64-bits float), hence the following in the REPL is not entirely lazy. To have a lazy computation in the REPL, suppress the output with `;`
@@ -118,8 +130,11 @@ It is worth mentioning that for printing, the expression is evaluated to 53 bits
 @cut x ∈ [0, 3], x < 2, x > 2
 ```
 
-!!! warning "Warning"
-    Unbounded intervals are not supported yet, infinity is replaced by `big(typemax(Int))` during macro expansion.
+For a cut over `ℝ`, refinement probes outward from `-1` and `1`. It keeps
+each certified bound and resumes unfinished probes on later calls. If the
+budget runs out before both bounds are known, it returns `Unresolved(nothing)`.
+A finite interval supplied to `@cut` is a promise that it contains the real.
+The forms `[a, ∞]` and `[-∞, b]` let you supply just one bound.
 
 ### Square root as Dedekind cut
 
@@ -154,7 +169,7 @@ and verify that the desired accuracy is achieved
 
 ```@repl tutorial1
 width(isqrt2)
-width(isqrt2) < DyadicReal(1, 80)
+width(isqrt2) <= DyadicReal(1, 80)
 ```
 
 ## Cuts with quantifiers
@@ -187,6 +202,159 @@ we can now use that to compute the maximum of ``f(x) = x(1 - x)``, which should 
 my_max(x -> x * (1 - x))
 ```
 
+### Bounded quantified searches and cut predicates
+
+[`QuantifiedSearch`](@ref) takes `exists` or `forall`, a finite dyadic interval,
+and a function whose negative values satisfy the predicate. [`advance!`](@ref)
+returns `missing` while boxes remain undecided. Further calls on the same search
+reuse its exclusions and give pending boxes turns in first-in, first-out order.
+
+```@repl tutorial1
+search = QuantifiedSearch(forall, DyadicInterval(0, 1), x -> x * (1 - x) - DyadicReal(3, 3));
+advance!(search; max_iter=1)
+advance!(search; max_iter=20)
+```
+
+A cut gives its lower and upper probes alternating priority. Ordinary
+terminating Boolean predicates work as before. A custom predicate can return
+`missing` after a bounded piece of work and resume its own state on its next
+call at the same probe. It can also return a `QuantifiedSearch` directly.
+In that case the cut keeps the search and advances it until it decides or a
+tighter bracket replaces the probe. For example, the following constructor
+can refine through a lower probe at the maximum itself.
+
+```@repl tutorial1
+dom = DyadicInterval(0, 1)
+f(x) = x * (1 - x)
+m = DedekindCut(a -> QuantifiedSearch(exists, dom, x -> a - f(x)),
+                b -> QuantifiedSearch(forall, dom, x -> f(x) - b), dom);
+refine!(m; precision=32)
+```
+
+Keep each residual and its captured data mathematically stable while its
+search is pending. A work budget counts library steps. Each invocation of user
+code must return control for another probe to run. The ordinary calls to
+`exists` and `forall` outside a cut run until they can certify a Boolean.
+
+## Refinable extrema and roots
+
+Both `minimum(f, domain)` and `maximum(f, domain)` return refinable values
+and reuse the search across precision requests. For each forward interval `X`, `f(X)`
+must enclose every value on `X`. Its bounds must converge as the domain
+shrinks and arithmetic precision increases. This includes singleton inputs.
+
+```@repl tutorial1
+peak = maximum(x -> 2 - (3*x - 1)^2, DyadicInterval(0, 1); derivative=nothing);
+refine!(peak; precision=32, max_iter=2)
+refine!(peak; precision=32)
+refine!(peak; precision=128)
+```
+
+The first request leaves a partial enclosure. Later requests reuse the
+best point found and the upper bounds on the remaining boxes. Here the
+maximizing point is `1//3` and the value is `2`. Subdivision approaches the
+value without needing to hit the maximizing point exactly.
+
+The solver first discards boxes whose upper bound cannot improve on the
+best known value. It then tries the midpoint. If the remaining gap is within
+the requested tolerance, the solver skips differentiation and retains any
+unresolved box for tighter requests. Otherwise, by default it tries
+ForwardDiff to prove monotonicity.
+Use this only when differentiation through your interval code encloses the
+derivative. You can supply a certified `derivative=X -> ...` yourself or
+disable the shortcut with `derivative=nothing`.
+
+For a minimum, supply the derivative of the original function. The solver
+chooses the lower endpoint of an increasing function and the upper endpoint
+of a decreasing one.
+
+```@repl tutorial1
+distance²(x) = (x - 1)^2 + x^4
+radius = sqrt(minimum(distance², DyadicInterval(0, 1)));
+refine!(radius; precision=160)
+```
+
+For [`bracketed_root`](@ref), you must establish continuity and uniqueness
+on the initial bracket. The solver checks the endpoint signs before using
+the bracket. If they remain uncertain, a bounded request can return
+`Unresolved(nothing)`. Once certified, the bracket survives later calls.
+
+```@repl tutorial1
+root = bracketed_root(x -> x^2 - 2, DyadicInterval(1, 2); derivative=x -> 2*x);
+refine!(root; precision=256)
+refine!(1 / root; precision=256)
+```
+
+The default is subdivision. Pass `derivative=:auto` to use ForwardDiff
+when it gives a valid derivative enclosure. If the callback has no method
+for dual numbers, subdivision still works. When the derivative enclosure
+excludes zero, the solver intersects the bracket with the interval
+Newton image. If that step cannot at least halve the width, subdivision
+takes over. A custom `contractor` can also supply a tighter interval. It must
+preserve the root and can return `nothing` when it cannot make progress.
+
+## Display and plotting
+
+[`showinterval`](@ref) rounds the endpoints outward to a chosen number of
+decimal places. It only uses the bounds you give it. Refine first to get a
+narrower interval.
+
+```@repl tutorial1
+i = refine!(radius; precision=160);
+showinterval(i; digits=45)
+approximate(Float64, radius)
+approximate(BigFloat, radius; precision=160)
+```
+
+For plotting, [`approximate`](@ref) refines to absolute width at most
+`2^-precision` and converts the midpoint, or returns [`Unresolved`](@ref)
+if refinement falls short. The midpoint error is at most `2^(-precision-1)`
+before conversion. Floating-point conversion can round again or overflow.
+Keep the interval for certification.
+
+## Replaying a pure loop
+
+Ordinary arithmetic keeps an expression graph so that several expressions
+can reuse the same intermediate values. In a long recurrence, you may only
+need the final value. [`replay`](@ref) keeps the kernel, its inputs and its
+best result. Intermediate balls created in the loop can be reclaimed.
+
+For example, start with a root and repeatedly average it with a rational
+target. Pass both inputs explicitly so that the evaluator can refine them
+at each working precision.
+
+```@repl tutorial1
+seed = bracketed_root(x -> x^2 - 2, DyadicInterval(1, 2); derivative=x -> 2*x);
+average = replay(seed, 1//3) do x, target
+    for _ in 1:128
+        x = (x + target)/2
+    end
+    x
+end;
+refine!(average; precision=53)
+refine!(average; precision=53, max_iter=0)
+refine!(average; precision=256)
+refine!(1 / average; precision=128)
+```
+
+Construction is lazy. The second request reuses the saved result. For a
+tighter request the root can resume from its bracket, and the loop starts
+from its first iteration with fresh `Arb` inputs. Use ordinary arithmetic
+if you need to refer to several intermediate iterates later.
+
+The kernel must enclose the same mathematical function on every invocation.
+Keep captured data fixed. Avoid random draws, external mutation, conversion
+to machine floats and branches that assume an uncertain comparison is
+decided. A kernel may run more than once in a single request. Each call
+must terminate because the refinement budget cannot interrupt Julia code.
+
+Return one `Arb` ball. If a ball is nonfinite, for example because a divisor
+still contains zero, the evaluator can retry with tighter inputs. An opaque
+kernel cannot generally distinguish a true domain error from insufficient
+precision. Budget exhaustion returns `Unresolved` with the best available
+enclosure, or `nothing` in its enclosure field if none was obtained.
+Exceptions raised by the kernel propagate to the caller.
+
 ## Working with float literals
 
 By default, real numbers on compuers are approximately represented via floating point numbers.
@@ -204,10 +372,10 @@ big(a)
 Unfortunately, the parsing of literals in Julia happens already before building the abstract syntax tree,
 hence when processing expressions with macros, the rounding sin has already happened.
 
-For example, the following would fail to terminate
+For example, the following strict inequality is false throughout the domain
 
 ```julia
-@∀ x ∈ ℝ: 0.1000000000000000000001 > 0.1
+@∀ x ∈ [0, 1]: 0.1000000000000000000001 > 0.1
 ```
 
 because when parsing the literals both produce the same floating point number.
@@ -223,5 +391,5 @@ exact"0.1"
 ```
 
 ```@repl tutorial1
-@∀ x ∈ ℝ: exact"0.1000000000000000000001" > exact"0.1"
+@∀ x ∈ [0, 1]: exact"0.1000000000000000000001" > exact"0.1"
 ```
