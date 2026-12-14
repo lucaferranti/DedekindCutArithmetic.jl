@@ -236,6 +236,47 @@ search is pending. A work budget counts library steps. Each invocation of user
 code must return control for another probe to run. The ordinary calls to
 `exists` and `forall` outside a cut run until they can certify a Boolean.
 
+## Refinable maxima and roots
+
+When you have an interval extension, `maximum(f, domain)` can retain a single
+search across all precision requests. For each forward interval `X`, `f(X)`
+must enclose every value on `X`. Its bounds must converge as the domain
+shrinks and arithmetic precision increases. This includes singleton inputs.
+
+```@repl tutorial1
+peak = maximum(x -> 2 - (3*x - 1)^2, DyadicInterval(0, 1); derivative=nothing);
+refine!(peak; precision=32, max_iter=2)
+refine!(peak; precision=32)
+refine!(peak; precision=128)
+```
+
+The first request leaves a partial enclosure. Later requests reuse the
+best point found and the upper bounds on the remaining boxes. Here the
+maximizing point is `1//3` and the value is `2`. Subdivision approaches the
+value without needing to hit the maximizing point exactly.
+
+By default the solver tries ForwardDiff to prove monotonicity on each box.
+Use this only when differentiation through your interval code encloses the
+derivative. You can supply a certified `derivative=X -> ...` yourself or
+disable the shortcut with `derivative=nothing`.
+
+For [`bracketed_root`](@ref), you must establish continuity and uniqueness
+on the initial bracket. The solver checks the endpoint signs before using
+the bracket. If they remain uncertain, a bounded request can return
+`Unresolved(nothing)`. Once certified, the bracket survives later calls.
+
+```@repl tutorial1
+root = bracketed_root(x -> x^2 - 2, DyadicInterval(1, 2); derivative=x -> 2*x);
+refine!(root; precision=256)
+refine!(1 / root; precision=256)
+```
+
+Without a derivative, the solver uses subdivision. With a derivative
+enclosure that excludes zero, it intersects the bracket with the interval
+Newton image. If that step cannot at least halve the width, subdivision
+takes over. A custom `contractor` can also supply a tighter interval. It must
+preserve the root and can return `nothing` when it cannot make progress.
+
 ## Working with float literals
 
 By default, real numbers on compuers are approximately represented via floating point numbers.

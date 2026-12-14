@@ -15,7 +15,7 @@ export DyadicReal, DyadicInterval, DedekindCut, RationalCauchyCut, BinaryComposi
        refine!, Unresolved, trycompare, dual, overlaps,
        width, midpoint, radius, thirds, low, high, isforward, isbackward,
        QuantifiedSearch, advance!, exists, forall, @∀, @∃, @forall, @exists,
-       @exact_str
+       bracketed_root, @exact_str
 
 const _Real = Union{Integer, AbstractFloat, Rational}
 
@@ -27,6 +27,7 @@ include("interval.jl")
 include("cuts.jl")
 include("promotions.jl")
 include("quantifiers.jl")
+include("solvers.jl")
 include("macros.jl")
 
 end

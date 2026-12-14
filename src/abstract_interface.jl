@@ -96,7 +96,7 @@ arithmetic enclosure is still unknown. A fixed interval retains its original wid
 A reversed interval cannot serve as an outer enclosure of a real.
 
 `max_iter` bounds cut-probe rounds, arithmetic and comparison retries, and
-quantified search steps. A probe can advance one box in a pending query.
+quantified search steps and solver rounds. A probe can advance one box in a pending query.
 Nested refinements share the available budget. Direct evaluation of leaves,
 reading cached bounds and the first arithmetic evaluation require no iterations.
 The budget cannot interrupt arbitrary Julia code inside a predicate.
