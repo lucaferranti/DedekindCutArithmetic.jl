@@ -11,6 +11,15 @@ function _solver_range(f, box, p, budget)
     end
 end
 
+function _solver_slope(s, box, p, budget)
+    if s.derivative === :auto
+        return _with_callback(budget; precision = p) do
+            _auto_slope(box, s.f, p, budget)
+        end
+    end
+    return _solver_range(s.derivative, box, p, budget)
+end
+
 struct MaximumBox
     domain::DyadicInterval
     upper::Union{Nothing, Arf} # nothing until a finite range is known
@@ -18,12 +27,19 @@ struct MaximumBox
     point_width::Union{Nothing, Arf}
 end
 
-mutable struct MaximumCut{F,D} <: AbstractCut
+mutable struct ExtremumCut{F,D} <: AbstractCut
     f::F
     derivative::D
+    minimize::Bool
     witness::Union{Nothing, Arf}
     lower::Union{Nothing, Arf}
     pending::Vector{MaximumBox}
+end
+
+function ExtremumCut(f, domain, derivative, minimize)
+    isforward(domain) || throw(ArgumentError("expected a forward domain"))
+    pending = [MaximumBox(domain, nothing, -1, nothing)]
+    return ExtremumCut(f, derivative, minimize, nothing, nothing, pending)
 end
 
 """
@@ -43,26 +59,32 @@ Each solver round evaluates one pending box or its two halves. Subsequent
 calls to [`refine!`](@ref) reuse the witness and remaining cover.
 """
 function Base.maximum(f, domain::DyadicInterval; derivative = :auto)
-    isforward(domain) || throw(ArgumentError("expected a forward domain"))
-    MaximumCut(f, derivative, nothing, nothing, [MaximumBox(domain, nothing, -1, nothing)])
+    return ExtremumCut(f, domain, derivative, false)
 end
 
-function _maximum_endpoint(s, box, p, budget)
-    isnothing(s.derivative) && return nothing
-    slope = if s.derivative === :auto
-        _with_callback(budget; precision = p) do
-            _auto_slope(box, s.f, p, budget)
-        end
-    else
-        _solver_range(s.derivative, box, p, budget)
-    end
-    return _monotone_endpoint(box, slope, true)
+"""
+    minimum(f, domain::DyadicInterval; derivative=:auto)
+
+Return the refinable minimum value of a continuous function on a forward
+compact interval. Supply a convergent outer interval extension as for
+`maximum`. Use `:auto` for ForwardDiff, `nothing` for subdivision alone,
+or a callback enclosing the derivative of `f` over each box.
+"""
+function Base.minimum(f, domain::DyadicInterval; derivative = :auto)
+    return ExtremumCut(f, domain, derivative, true)
+end
+
+# The queue always maximizes. Negate the enclosure, so even fixed-width
+# integer constants such as typemin(Int) are safe to minimize.
+function _objective_range(s, box, p, budget)
+    i = _solver_range(s.f, box, p, budget)
+    return s.minimize && !isnothing(i) ? -i : i
 end
 
 _dominated(s, upper) = !isnothing(upper) && !isnothing(s.lower) && upper <= s.lower
 
 function _assess(s, box, inherited, p, target, budget)
-    range = _solver_range(s.f, box, p, budget)
+    range = _objective_range(s, box, p, budget)
     upper = inherited
     if !isnothing(range)
         upper = isnothing(upper) ? range.hi : min(upper, range.hi)
@@ -73,7 +95,7 @@ function _assess(s, box, inherited, p, target, budget)
 
     x = _midpoint(box)
     point = box.lo == box.hi || (!isnothing(range) && range.lo == range.hi) ?
-        range : _solver_range(s.f, DyadicInterval(x), p, budget)
+        range : _objective_range(s, DyadicInterval(x), p, budget)
     # Even a loose range lower bound holds at the chosen point.
     if !isnothing(point) || !isnothing(range)
         lower = isnothing(point) ? range.lo : point.lo
@@ -87,7 +109,8 @@ function _assess(s, box, inherited, p, target, budget)
     # A monotonicity proof lets us replace an unresolved box by one point.
     if box.lo != box.hi && !isnothing(s.derivative) &&
             (isnothing(upper) || isnothing(s.lower) || _sub(upper, s.lower) > target)
-        endpoint = _maximum_endpoint(s, box, p, budget)
+        slope = _solver_slope(s, box, p, budget)
+        endpoint = _monotone_endpoint(box, slope, !s.minimize)
         if !isnothing(endpoint)
             return _assess(s, DyadicInterval(endpoint), upper, p, target, budget)
         end
@@ -106,18 +129,18 @@ function _enqueue!(s, b)
     insert!(s.pending, k, b)
 end
 
-function _maximum_bounds(s)
+function _extremum_bounds(s)
     isnothing(s.lower) && return nothing
-    isempty(s.pending) && return DyadicInterval(s.lower)
-    upper = last(s.pending).upper
-    return isnothing(upper) ? nothing : DyadicInterval(s.lower, upper)
+    upper = isempty(s.pending) ? s.lower : last(s.pending).upper
+    isnothing(upper) && return nothing
+    return s.minimize ? DyadicInterval(-upper, -s.lower) : DyadicInterval(s.lower, upper)
 end
 
-function _approximate(s::MaximumCut, precision, budget)
+function _approximate(s::ExtremumCut, precision, budget)
     target = _target(precision)
     p = precision + 8
     while true
-        bounds = _maximum_bounds(s)
+        bounds = _extremum_bounds(s)
         !isnothing(bounds) && _width(bounds) <= target && return bounds
         iszero(budget.remaining) && return bounds
         before = budget.remaining
@@ -165,10 +188,14 @@ bracket. The caller guarantees uniqueness. Supply an outer interval extension
 zero before using the bracket. Uncertain signs can yield `Unresolved(nothing)`.
 Certified equal nonzero signs raise a `DomainError`.
 
-An optional `derivative(box)` must enclose the derivative throughout the box.
-Interval Newton is used when this enclosure excludes zero. A specialized
-`contractor(box)` may return a forward interval guaranteed to contain the
-root, or `nothing` to decline. If neither contracts the bracket sufficiently,
+Use `derivative=:auto` to differentiate the residual with ForwardDiff or
+supply a `derivative(box)` callback. Either must enclose the derivative
+throughout the box. Interval Newton is used when this enclosure excludes
+zero. The default `nothing` disables differentiation. When dual numbers are
+unsupported or the slope is inconclusive, refinement falls back to subdivision.
+
+A specialized `contractor(box)` may return a forward interval guaranteed to
+contain the root, or `nothing` to decline. If neither contracts the bracket sufficiently,
 the solver uses certified subdivision. All callbacks must remain valid across
 requests and return in bounded time.
 """
@@ -250,7 +277,7 @@ function _root_step!(s, p, budget)
         return true
     end
     if !isnothing(s.derivative) && !isnothing(value)
-        slope = _solver_range(s.derivative, box, p, budget)
+        slope = _solver_slope(s, box, p, budget)
         if !isnothing(slope) && (slope.lo > 0 || slope.hi < 0)
             image = _newton_image(m, value, slope, p)
             _contract!(s, image) && return true

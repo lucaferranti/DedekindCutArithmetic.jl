@@ -64,7 +64,7 @@ refine!(fmax) # evaluate to 53 bits of precision by default
 # [0.24999999999999992, 0.25000000000000006]
 ```
 
-For a continuous function with a certified interval extension, `maximum` keeps the best witness and the boxes that can still improve it. Its result is the maximum **value**. You can use it in arithmetic and ask for more bits later.
+For a continuous function with a certified interval extension, `minimum` and `maximum` keep the best witness and the boxes that can still improve it. Each returns a refinable **value** you can use in arithmetic.
 
 ```julia
 m = maximum(x -> x * (1 - x), DyadicInterval(0, 1))
@@ -78,12 +78,14 @@ for p in (53, 256, 1024)
 end
 ```
 
-For a continuous residual with a unique root and opposite signs at the endpoints, use `bracketed_root`. Supplying a certified derivative enables interval Newton steps.
+For a continuous residual with a unique root and opposite signs at the endpoints, use `bracketed_root`. To enable interval Newton steps, supply a certified derivative or use `derivative=:auto` when ForwardDiff gives a valid derivative enclosure.
 
 ```julia
-root = bracketed_root(x -> x^2 - 2, DyadicInterval(1, 2); derivative = x -> 2*x)
+root = bracketed_root(x -> x^2 - 2, DyadicInterval(1, 2); derivative = :auto)
 i = refine!(root; precision = 256)
 @assert Rational(low(i))^2 <= 2 <= Rational(high(i))^2
+showinterval(i; digits = 45)  # outward-rounded decimal bounds
+approximate(Float64, root)    # midpoint for plotting
 ```
 
 A successful request gives an absolute width of at most `2^-p`. If the budget runs out first, `refine!` returns `Unresolved`. Search boxes and results store two exact Arblib `Arf` endpoints. Treat the fields as read-only and use `low(i)` and `high(i)` to obtain exact `DyadicReal` values.

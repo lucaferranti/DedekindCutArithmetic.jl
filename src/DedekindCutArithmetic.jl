@@ -12,7 +12,7 @@ using FunctionWrappers: FunctionWrapper
 using ForwardDiff
 
 export DyadicReal, DyadicInterval, DedekindCut, RationalCauchyCut, BinaryCompositeCut, @cut,
-       refine!, Unresolved, trycompare, dual, overlaps,
+       refine!, Unresolved, trycompare, approximate, showinterval, dual, overlaps,
        width, midpoint, radius, thirds, low, high, isforward, isbackward,
        QuantifiedSearch, advance!, exists, forall, @∀, @∃, @forall, @exists,
        bracketed_root, replay, @exact_str

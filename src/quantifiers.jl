@@ -23,10 +23,10 @@ function _auto_slope(dom, f, p, budget)
     return _range_enclosure(ForwardDiff.partials(y, 1), p, budget)
 end
 
-function _monotone_endpoint(dom, slope, universal)
+function _monotone_endpoint(dom, slope, maximize)
     isnothing(slope) && return nothing
-    slope.lo >= 0 && return universal ? dom.hi : dom.lo
-    slope.hi <= 0 && return universal ? dom.lo : dom.hi
+    slope.lo >= 0 && return maximize ? dom.hi : dom.lo
+    slope.hi <= 0 && return maximize ? dom.lo : dom.hi
     return nothing
 end
 

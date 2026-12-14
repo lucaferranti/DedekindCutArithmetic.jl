@@ -131,6 +131,27 @@ function refine!(x::AbstractDedekindReal; precision::Integer = DEFAULT_PRECISION
 end
 
 """
+    approximate(T, x; precision=Base.precision(T), max_iter=1000)
+
+Refine `x` to an absolute width of at most `2^-precision` and convert the
+midpoint to floating-point type `T` for plotting. Return the original
+[`Unresolved`](@ref) if refinement did not reach that width.
+
+Before conversion the midpoint error is at most `2^(-precision-1)`.
+Conversion can introduce additional rounding error or overflow. This does
+not guarantee correct rounding of the exact real. For `BigFloat`, `precision`
+also sets the significand length of the result.
+"""
+function approximate(::Type{T}, x::AbstractDedekindReal;
+        precision::Integer = Base.precision(T), max_iter::Integer = 1000) where {T <: AbstractFloat}
+    precision > 0 || throw(ArgumentError("precision must be positive"))
+    i = refine!(x; precision, max_iter)
+    i isa Unresolved && return i
+    m = midpoint(i)
+    return T === BigFloat ? BigFloat(m; precision) : T(m)
+end
+
+"""
     trycompare(op, x, y; precision=53, max_iter=1000)
 
 Return `true` or `false` when the current enclosures prove the relation,

@@ -236,10 +236,10 @@ search is pending. A work budget counts library steps. Each invocation of user
 code must return control for another probe to run. The ordinary calls to
 `exists` and `forall` outside a cut run until they can certify a Boolean.
 
-## Refinable maxima and roots
+## Refinable extrema and roots
 
-When you have an interval extension, `maximum(f, domain)` can retain a single
-search across all precision requests. For each forward interval `X`, `f(X)`
+Both `minimum(f, domain)` and `maximum(f, domain)` return refinable values
+and reuse the search across precision requests. For each forward interval `X`, `f(X)`
 must enclose every value on `X`. Its bounds must converge as the domain
 shrinks and arithmetic precision increases. This includes singleton inputs.
 
@@ -264,6 +264,16 @@ Use this only when differentiation through your interval code encloses the
 derivative. You can supply a certified `derivative=X -> ...` yourself or
 disable the shortcut with `derivative=nothing`.
 
+For a minimum, supply the derivative of the original function. The solver
+chooses the lower endpoint of an increasing function and the upper endpoint
+of a decreasing one.
+
+```@repl tutorial1
+distance²(x) = (x - 1)^2 + x^4
+radius = sqrt(minimum(distance², DyadicInterval(0, 1)));
+refine!(radius; precision=160)
+```
+
 For [`bracketed_root`](@ref), you must establish continuity and uniqueness
 on the initial bracket. The solver checks the endpoint signs before using
 the bracket. If they remain uncertain, a bounded request can return
@@ -275,11 +285,32 @@ refine!(root; precision=256)
 refine!(1 / root; precision=256)
 ```
 
-Without a derivative, the solver uses subdivision. With a derivative
-enclosure that excludes zero, it intersects the bracket with the interval
+The default is subdivision. Pass `derivative=:auto` to use ForwardDiff
+when it gives a valid derivative enclosure. If the callback has no method
+for dual numbers, subdivision still works. When the derivative enclosure
+excludes zero, the solver intersects the bracket with the interval
 Newton image. If that step cannot at least halve the width, subdivision
 takes over. A custom `contractor` can also supply a tighter interval. It must
 preserve the root and can return `nothing` when it cannot make progress.
+
+## Display and plotting
+
+[`showinterval`](@ref) rounds the endpoints outward to a chosen number of
+decimal places. It only uses the bounds you give it. Refine first to get a
+narrower interval.
+
+```@repl tutorial1
+i = refine!(radius; precision=160);
+showinterval(i; digits=45)
+approximate(Float64, radius)
+approximate(BigFloat, radius; precision=160)
+```
+
+For plotting, [`approximate`](@ref) refines to absolute width at most
+`2^-precision` and converts the midpoint, or returns [`Unresolved`](@ref)
+if refinement falls short. The midpoint error is at most `2^(-precision-1)`
+before conversion. Floating-point conversion can round again or overflow.
+Keep the interval for certification.
 
 ## Replaying a pure loop
 

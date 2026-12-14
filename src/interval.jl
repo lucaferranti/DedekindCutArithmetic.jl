@@ -101,6 +101,32 @@ function Base.show(io::IO, ::MIME"text/plain", d::DyadicInterval)
         ", ", BigFloat(high(d), RoundUp; precision = 53), "]")
 end
 
+"""
+    showinterval([io], i::DyadicInterval; digits=16)
+
+Print the endpoints of `i` with `digits` decimal places, rounding the smaller
+endpoint down and the larger one up. Preserve the order of reversed intervals.
+Formatting uses the stored endpoints and performs no further refinement.
+"""
+function showinterval(io::IO, i::DyadicInterval; digits::Integer = 16)
+    digits >= 0 || throw(ArgumentError("digits must be nonnegative"))
+    scale = big(10)^digits
+    function endpoint(x, divide)
+        n = divide(x.m * scale, big(1) << x.e)
+        whole, fraction = divrem(abs(n), scale)
+        n < 0 && print(io, '-')
+        print(io, whole)
+        digits > 0 && print(io, '.', string(fraction; pad = digits))
+    end
+    down, up = isforward(i) ? (fld, cld) : (cld, fld)
+    print(io, '[')
+    endpoint(low(i), down)
+    print(io, ", ")
+    endpoint(high(i), up)
+    print(io, ']')
+end
+showinterval(i::DyadicInterval; kwargs...) = showinterval(stdout, i; kwargs...)
+
 Base.:+(d::DyadicInterval; precision = DEFAULT_PRECISION) = d
 Base.:-(d::DyadicInterval; precision = DEFAULT_PRECISION) = DyadicInterval(-d.hi, -d.lo)
 

@@ -1,5 +1,5 @@
 using DedekindCutArithmetic, Test
-import Arblib
+import Arblib, ForwardDiff
 
 function check_value(i, value, p)
     @test i isa DyadicInterval
@@ -31,6 +31,30 @@ end
     @test isempty(m.pending)
     @test trycompare(==, m, DyadicReal(1, 2); max_iter = 0) === true
     @test_throws ArgumentError maximum(identity, dual(domain))
+end
+
+@testset "Minimum values and derivative modes" begin
+    dom = DyadicInterval(0, 1)
+    @test_throws ArgumentError minimum(identity, dual(dom))
+    check_value(refine!(minimum(x -> typemin(Int), dom)), typemin(Int), 53)
+    for (f, df, value) in ((identity, x -> 1, 0), (x -> -x, x -> -1, -1))
+        for derivative in (:auto, df)
+            m = minimum(f, dom; derivative)
+            @test refine!(m; max_iter = 1) == DyadicInterval(value)
+        end
+        partial = refine!(minimum(f, dom; derivative = nothing); max_iter = 1)
+        @test partial isa Unresolved && value in partial.enclosure
+    end
+
+    f(x) = (3*x - 1)^2 - 2
+    m = minimum(f, dom; derivative = nothing)
+    reference = -maximum(x -> -f(x), dom; derivative = nothing)
+    for p in (12, 53)
+        i = refine!(m; precision = p)
+        check_value(i, -2, p)
+        @test overlaps(i, refine!(reference; precision = p))
+        @test refine!(m; precision = p, max_iter = 0) == i
+    end
 end
 
 @testset "Maximum values and resumed covers" begin
@@ -94,7 +118,7 @@ end
 
 @testset "One-step solver requests share work with captured cuts" begin
     dom = DyadicInterval(0, 1)
-    for (solver, value) in ((maximum, 2//3), (bracketed_root, 1//3))
+    for (solver, value) in ((maximum, 2//3), (minimum, -1//3), (bracketed_root, 1//3))
         c = DedekindCut(x -> 3x < 1, x -> 3x > 1, dom)
         s = solver(x -> x - c, dom)
         @test refine!(s; precision = 12, max_iter = 0) === Unresolved(nothing)
@@ -173,6 +197,30 @@ end
     @test special.contractions == 1
     @test Rational(low(i))^2 <= 2 <= Rational(high(i))^2
     @test_throws ArgumentError refine!(bracketed_root(f, dom; contractor = x -> DyadicInterval(0)))
+end
+
+@testset "Automatic interval Newton" begin
+    dom = DyadicInterval(0, 1)
+    D(x) = (x - 1)^2 + x^4
+    g(x) = ForwardDiff.derivative(D, x)
+    root = bracketed_root(g, dom; derivative = :auto)
+    i = refine!(root; precision = 160, max_iter = 12)
+    @test i isa DyadicInterval
+    @test g(Rational(low(i))) <= 0 <= g(Rational(high(i)))
+    @test root.contractions > 0
+    @test overlaps(refine!(D(root)), refine!(minimum(D, dom)))
+
+    # Without a dual method the solver can still certify by subdivision.
+    residual(x::DyadicInterval) = x^2 - 2
+    root = bracketed_root(residual, DyadicInterval(1, 2); derivative = :auto)
+    i = refine!(root)
+    @test Rational(low(i))^2 <= 2 <= Rational(high(i))^2
+    @test root.contractions == 0 && root.subdivisions > 0
+
+    # The first slope contains zero, but later boxes allow Newton steps.
+    root = bracketed_root(x -> x^2 - 2, DyadicInterval(0, 2); derivative = :auto)
+    @test refine!(root) isa DyadicInterval
+    @test root.subdivisions > 0 && root.contractions > 0
 end
 
 @testset "Newton significand growth" begin
