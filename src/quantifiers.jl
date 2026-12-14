@@ -4,7 +4,7 @@ function _range_enclosure(x, p, budget)
     return _child_enclosure(convert(AbstractDedekindReal, x), p, budget)
 end
 
-function _range_enclosure(x::Union{UnaryCompositeCut, BinaryCompositeCut}, p, budget)
+function _range_enclosure(x::Composite, p, budget)
     return _interval(_ball(x, max(2, p), budget, BallPass()))
 end
 

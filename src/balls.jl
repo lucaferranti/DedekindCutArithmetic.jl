@@ -31,7 +31,42 @@ struct BinaryCompositeCut{F} <: AbstractCut
     cache::BallCache
 end
 BinaryCompositeCut(f, x, y) = BinaryCompositeCut(f, x, y, BallCache())
-const Composite = Union{UnaryCompositeCut, BinaryCompositeCut}
+
+struct ReplayCut{F,T<:Tuple} <: AbstractCut
+    kernel::F
+    inputs::T
+    cache::BallCache
+end
+const Composite = Union{UnaryCompositeCut, BinaryCompositeCut, ReplayCut}
+
+"""
+    replay(kernel, x, xs...)
+
+Define a lazy real by running a pure numerical kernel on one or more exact
+inputs. Each evaluation passes fresh Arblib `Arb` balls at the working
+precision. The kernel must return one `Arb` enclosing the result for every
+value in its input balls. Use enclosure-preserving arithmetic throughout.
+
+```julia
+y = replay(1//3) do x
+    for _ in 1:512
+        x = (x*x + 1)/4
+    end
+    x
+end
+refine!(y; precision = 256)
+```
+
+Only the inputs, kernel and best result are retained. A tighter request can
+rerun the whole kernel several times. Pass refinable values as arguments,
+keep captures fixed, and avoid side effects, randomness and conversions to
+machine floats. Each call must terminate. A nonfinite result triggers a retry
+within the shared [`refine!`](@ref) budget. Kernel exceptions propagate.
+"""
+function replay(kernel, x, xs...)
+    inputs = map(v -> convert(AbstractDedekindReal, v), (x, xs...))
+    return ReplayCut(kernel, inputs, BallCache())
+end
 
 function _child_enclosure(child, precision, budget)
     return _enclosure(refine!(child; precision, max_iter = budget.remaining))
@@ -62,6 +97,19 @@ function _ball(x, p, budget, pass)
         i = _child_enclosure(x, p, budget)
         isnothing(i) ? nothing : _asball(i, p)
     end
+end
+
+function _compute(d::ReplayCut, p, budget, pass)
+    args = map(d.inputs) do x
+        ball = _ball(x, p, budget, pass)
+        # Arb is mutable. Keep the kernel's workspace separate from shared
+        # inputs, including two arguments bound to the same expression.
+        isnothing(ball) ? nothing : Arb(ball; prec = p)
+    end
+    any(isnothing, args) && return nothing
+    y = d.kernel(args...)
+    y isa Arb || throw(ArgumentError("a replay kernel must return an Arb enclosure"))
+    return isfinite(y) ? y : nothing
 end
 
 function _compute(d::UnaryCompositeCut, p, budget, pass)

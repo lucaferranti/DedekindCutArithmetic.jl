@@ -15,7 +15,7 @@ export DyadicReal, DyadicInterval, DedekindCut, RationalCauchyCut, BinaryComposi
        refine!, Unresolved, trycompare, dual, overlaps,
        width, midpoint, radius, thirds, low, high, isforward, isbackward,
        QuantifiedSearch, advance!, exists, forall, @∀, @∃, @forall, @exists,
-       bracketed_root, @exact_str
+       bracketed_root, replay, @exact_str
 
 const _Real = Union{Integer, AbstractFloat, Rational}
 

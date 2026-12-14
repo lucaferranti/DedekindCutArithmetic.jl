@@ -88,6 +88,27 @@ i = refine!(root; precision = 256)
 
 A successful request gives an absolute width of at most `2^-p`. If the budget runs out first, `refine!` returns `Unresolved`. Search boxes and results store two exact Arblib `Arf` endpoints. Treat the fields as read-only and use `low(i)` and `high(i)` to obtain exact `DyadicReal` values.
 
+### Replay a long loop
+
+Use `replay` for a pure computation when you only need the final value.
+The package keeps the inputs and the best result. A tighter request can run
+the loop again with more precise Arb balls.
+
+```julia
+y = replay(1//3) do x
+    for _ in 1:512
+        x = (x*x + 1)/4
+    end
+    x
+end
+refine!(y; precision = 53)
+refine!(y; precision = 256)
+```
+
+The loop must return an Arb enclosure. Pass refinable inputs as arguments
+and avoid side effects. See the [replay tutorial](docs/src/tutorial.md#replaying-a-pure-loop)
+for multiple inputs and the tradeoffs with ordinary arithmetic.
+
 ## 📚 Documentation
 
 - [**STABLE**][stabledoc-url]: Documentation of the latest release

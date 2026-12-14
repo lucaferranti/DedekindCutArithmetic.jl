@@ -277,6 +277,49 @@ Newton image. If that step cannot at least halve the width, subdivision
 takes over. A custom `contractor` can also supply a tighter interval. It must
 preserve the root and can return `nothing` when it cannot make progress.
 
+## Replaying a pure loop
+
+Ordinary arithmetic keeps an expression graph so that several expressions
+can reuse the same intermediate values. In a long recurrence, you may only
+need the final value. [`replay`](@ref) keeps the kernel, its inputs and its
+best result. Intermediate balls created in the loop can be reclaimed.
+
+For example, start with a root and repeatedly average it with a rational
+target. Pass both inputs explicitly so that the evaluator can refine them
+at each working precision.
+
+```@repl tutorial1
+seed = bracketed_root(x -> x^2 - 2, DyadicInterval(1, 2); derivative=x -> 2*x);
+average = replay(seed, 1//3) do x, target
+    for _ in 1:128
+        x = (x + target)/2
+    end
+    x
+end;
+refine!(average; precision=53)
+refine!(average; precision=53, max_iter=0)
+refine!(average; precision=256)
+refine!(1 / average; precision=128)
+```
+
+Construction is lazy. The second request reuses the saved result. For a
+tighter request the root can resume from its bracket, and the loop starts
+from its first iteration with fresh `Arb` inputs. Use ordinary arithmetic
+if you need to refer to several intermediate iterates later.
+
+The kernel must enclose the same mathematical function on every invocation.
+Keep captured data fixed. Avoid random draws, external mutation, conversion
+to machine floats and branches that assume an uncertain comparison is
+decided. A kernel may run more than once in a single request. Each call
+must terminate because the refinement budget cannot interrupt Julia code.
+
+Return one `Arb` ball. If a ball is nonfinite, for example because a divisor
+still contains zero, the evaluator can retry with tighter inputs. An opaque
+kernel cannot generally distinguish a true domain error from insufficient
+precision. Budget exhaustion returns `Unresolved` with the best available
+enclosure, or `nothing` in its enclosure field if none was obtained.
+Exceptions raised by the kernel propagate to the caller.
+
 ## Working with float literals
 
 By default, real numbers on compuers are approximately represented via floating point numbers.
