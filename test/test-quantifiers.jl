@@ -28,8 +28,8 @@ end
 @testset "Certified range and point signs" begin
     dom = DyadicInterval(0, 1)
     tiny = RationalCauchyCut(1, big(1) << 100)
-    @test @∃ x ∈ [0, 1]:0 * x < tiny
-    @test @∀ x ∈ [0, 1]:0 * x < tiny
+    @test @∃ x ∈ [0, 1]:(0 * x) < tiny
+    @test @∀ x ∈ [0, 1]:(0 * x) < tiny
     for query in (exists, forall)
         @test query(dom, x -> 0 * x - tiny; precision = 8)
         @test !query(dom, x -> 0 * x + tiny; precision = 8)

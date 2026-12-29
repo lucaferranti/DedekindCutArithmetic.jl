@@ -28,7 +28,7 @@ struct MaximumBox
     retry::Bool
 end
 
-mutable struct ExtremumCut{F,D} <: AbstractCut
+mutable struct ExtremumCut{F, D} <: AbstractCut
     f::F
     derivative::D
     minimize::Bool
@@ -85,36 +85,43 @@ end
 
 _dominated(s, upper) = !isnothing(upper) && !isnothing(s.lower) && upper <= s.lower
 
-function _assess(s, box, inherited, p, target, budget, retried = false)
-    range = _objective_range(s, box, p, budget)
-    upper = inherited
-    if !isnothing(range)
-        upper = isnothing(upper) ? range.hi : min(upper, range.hi)
+function _update_witness!(s, x, point, enclosure)
+    isnothing(point) && isnothing(enclosure) && return
+    # Even a loose range lower bound holds at the chosen point.
+    lower = something(point, enclosure).lo
+    if !isnothing(enclosure)
+        lower = max(lower, enclosure.lo)
     end
-    if _dominated(s, upper)
-        return MaximumBox(box, upper, p, nothing, false)
+    if isnothing(s.lower) || lower > s.lower
+        s.lower = lower
+        s.witness = x
     end
+end
+
+function _assess!(s, box, upper, p, target, budget, retried = false)
+    enclosure = _objective_range(s, box, p, budget)
+    if !isnothing(enclosure)
+        upper = isnothing(upper) ? enclosure.hi : min(upper, enclosure.hi)
+    end
+    _dominated(s, upper) && return MaximumBox(box, upper, p, nothing, false)
 
     x = _midpoint(box)
-    point = box.lo == box.hi || (!isnothing(range) && range.lo == range.hi) ?
-        range : _objective_range(s, DyadicInterval(x), p, budget)
-    # Even a loose range lower bound holds at the chosen point.
-    if !isnothing(point) || !isnothing(range)
-        lower = isnothing(point) ? range.lo : point.lo
-        !isnothing(range) && (lower = max(lower, range.lo))
-        if isnothing(s.lower) || lower > s.lower
-            s.lower = lower
-            s.witness = x
-        end
+    singleton = box.lo == box.hi
+    point = if singleton || (!isnothing(enclosure) && enclosure.lo == enclosure.hi)
+        enclosure
+    else
+        _objective_range(s, DyadicInterval(x), p, budget)
     end
-    # Keep a box settled only to tolerance available for tighter requests.
-    # A monotonicity proof lets us replace an unresolved box by one point.
-    if box.lo != box.hi && !isnothing(s.derivative) &&
-            (isnothing(upper) || isnothing(s.lower) || _sub(upper, s.lower) > target)
+    _update_witness!(s, x, point, enclosure)
+
+    # Keep boxes within tolerance for tighter requests. A monotonicity
+    # proof lets us replace an unresolved box by one point.
+    if !singleton && !isnothing(s.derivative) &&
+       (isnothing(upper) || isnothing(s.lower) || _sub(upper, s.lower) > target)
         slope = _solver_slope(s, box, p, budget)
         endpoint = _monotone_endpoint(box, slope, !s.minimize)
         if !isnothing(endpoint)
-            return _assess(s, DyadicInterval(endpoint), upper, p, target, budget)
+            return _assess!(s, DyadicInterval(endpoint), upper, p, target, budget)
         end
     end
     # An unfinished child can dominate the point width. Retry this box
@@ -128,8 +135,8 @@ end
 # Keep the largest upper bound last. New ties go before older boxes, so
 # unresolved siblings get a turn even when both inherit the same bound.
 function _enqueue!(s, b)
-    k = searchsortedfirst(s.pending, b; lt = (a, b) ->
-        !isnothing(a.upper) && (isnothing(b.upper) || a.upper < b.upper))
+    upper_lt(a, b) = !isnothing(a.upper) && (isnothing(b.upper) || a.upper < b.upper)
+    k = searchsortedfirst(s.pending, b; lt = upper_lt)
     insert!(s.pending, k, b)
 end
 
@@ -165,10 +172,9 @@ function _approximate(s::ExtremumCut, precision, budget)
         extra = loose ? Int(exponent(b.point_width)) + precision + 4 : 1
         work = max(p, s.retry_precision, b.precision + extra)
         children = map(boxes) do box
-            _assess(s, box, b.upper, work, target, budget, b.retry)
+            _assess!(s, box, b.upper, work, target, budget, b.retry)
         end
-        # A nested refinement can spend the round's step.
-        budget.remaining == before && _take_step!(budget)
+        _finish_round!(budget, before)
         pop!(s.pending)
         # Dominated boxes form a prefix of the sorted queue.
         while !isempty(s.pending) && _dominated(s, first(s.pending).upper)
@@ -180,7 +186,7 @@ function _approximate(s::ExtremumCut, precision, budget)
     end
 end
 
-mutable struct BracketedRoot{F,D,C} <: AbstractCut
+mutable struct BracketedRoot{F, D, C} <: AbstractCut
     f::F
     derivative::D
     contractor::C
@@ -302,7 +308,7 @@ function _root_step!(s, p, budget)
     # of the root, including after an interval Newton intersection.
     if !isnothing(sign)
         s.bracket = sign == s.left_sign ? DyadicInterval(m, box.hi) :
-            DyadicInterval(box.lo, m)
+                    DyadicInterval(box.lo, m)
     else
         # The root can be exactly at m without a singleton residual.
         # Probe both quarters so an undecidable midpoint cannot block it.
@@ -331,11 +337,13 @@ function _approximate(s::BracketedRoot, precision, budget)
     while budget.remaining > 0 && (isnothing(s.left_sign) || _width(s.bracket) > target)
         before = budget.remaining
         s.precision = max(s.precision, precision + 8)
-        progressed = isnothing(s.left_sign) ? _certify_bracket!(s, s.precision, budget) :
-            _root_step!(s, s.precision, budget)
+        step! = isnothing(s.left_sign) ? _certify_bracket! : _root_step!
+        progressed = step!(s, s.precision, budget)
         # If nested work exhausted the budget, resume at the same precision.
-        !progressed && budget.remaining > 0 && (s.precision += 32)
-        budget.remaining == before && _take_step!(budget)
+        if !progressed && budget.remaining > 0
+            s.precision += 32
+        end
+        _finish_round!(budget, before)
     end
-    return isnothing(s.left_sign) ? nothing : s.bracket
+    return _known_bounds(s)
 end

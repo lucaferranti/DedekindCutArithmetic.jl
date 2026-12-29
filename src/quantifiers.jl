@@ -119,7 +119,7 @@ function _advance_box!(s::QuantifiedSearch, budget)
     end
     popfirst!(s.pending)
     if isnothing(result)
-        if (uncertain && !box.retried) || iszero(width(box.domain))
+        if (uncertain && !box.retried) || box.domain.lo == box.domain.hi
             s.precision = Base.checked_add(p, DEFAULT_PRECISION)
             box.precision = s.precision
             box.retried = true
@@ -149,10 +149,10 @@ function advance!(s::QuantifiedSearch; max_iter::Integer = 1)
         while ismissing(s.result) && budget.remaining > 0
             before = budget.remaining
             # Bound a nested refinement even when the caller requests all boxes.
-            _with_budget(min(budget.remaining, first(s.pending).allowance)) do inner
+            _with_budget(first(s.pending).allowance) do inner
                 _advance_box!(s, inner)
             end
-            budget.remaining == before && _take_step!(budget)
+            _finish_round!(budget, before)
         end
         s.result
     end
@@ -179,16 +179,17 @@ function _pending_query!(pending, query, dom, f, precision)
     k = pending.cursor
     old = get(pending.searches, k, nothing)
     if !isnothing(old) && old.universal == (query === forall) &&
-            old.initial_precision == precision && old.domain == dom && _same_callback(old.f, f)
+       old.initial_precision == precision && old.domain == dom && _same_callback(old.f, f)
         return old, false
     end
     s = QuantifiedSearch(query, dom, f; precision)
-    if isnothing(old)
-        push!(pending.searches, s)
-    else
+    replaced = !isnothing(old)
+    if replaced
         pending.searches[k] = s
+    else
+        push!(pending.searches, s)
     end
-    return s, !isnothing(old)
+    return s, replaced
 end
 
 function _quantify(query, dom, f, precision)
@@ -198,9 +199,9 @@ function _quantify(query, dom, f, precision)
         answer = advance!(s; max_iter = typemax(Int))
     else
         # The enclosing probe or box already pays for this bounded evaluation.
-        s, changed = _pending_query!(budget.queries, query, dom, f, precision)
+        s, replaced = _pending_query!(budget.queries, query, dom, f, precision)
         answer = _advance_box!(s, budget)
-        if changed && ismissing(answer)
+        if replaced && ismissing(answer)
             # Opaque captures can be freshly allocated on each call. Recompute
             # within the growing probe allowance when reuse cannot be justified.
             answer = advance!(s; max_iter = budget.remaining)

@@ -28,7 +28,7 @@ end
     q = RationalCauchyCut(1, 3)
     scale = DyadicReal(big(1) << 300)
     for (x, v) in (((q + DyadicReal(1, 2)) * (q - 2), -35//36),
-                   ((q + scale) - scale, 1//3), (q - q, 0), (1 / q, 3))
+        ((q + scale) - scale, 1//3), (q - q, 0), (1 / q, 3))
         for p in (0, 53, 256)
             i = refine!(x; precision = p)
             @test Rational(low(i)) <= v <= Rational(high(i))
@@ -95,7 +95,8 @@ end
 
 @testset "Precision history and cache reuse" begin
     scale = big(1) << 300
-    for sequence in ([53, 128, 256, 512, 1024], 53:100, 64:16:512, [256, 53, 128, 512, 256, 1024])
+    for sequence in ([53, 128, 256, 512, 1024], 53:100, 64:16:512, [
+        256, 53, 128, 512, 256, 1024])
         leaf = TracedThird(Int[])
         x = (leaf + scale) - scale
         previous = -1
@@ -184,6 +185,7 @@ end
     scratch = Arblib.Arf()
     @test DCA._ball_accuracy(Arblib.Arb(1), scratch) == typemax(Int)
     for k in (-1200, 0, 1200), y in (Arblib.Arb(1//3), Arblib.Arb((1, 2)))
+
         ball = ldexp(y, k)
         bits = DCA._ball_accuracy(ball, scratch)
         diameter = ldexp(Arblib.radius(Arblib.Arf, ball), 1)
@@ -194,7 +196,7 @@ end
 @testset "Directed search ranges" begin
     h = (big(1) << 300) + 3
     for (a, b) in ((-7, -2), (-3, 5), (0, 0), (1, 7)),
-            (c, d) in ((-h, -3), (3, h)), p in (12, 256)
+        (c, d) in ((-h, -3), (3, h)), p in (12, 256)
         x, y = DyadicInterval(a, b), DyadicInterval(c, d)
         q = /(x, y; precision = p)
         lo, hi = extrema(n // m for n in (a, b), m in (c, d))

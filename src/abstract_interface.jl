@@ -101,6 +101,9 @@ function _take_step!(budget)
     return true
 end
 
+# Charge the round only if nested work hasn't already spent a step.
+_finish_round!(budget, before) = budget.remaining == before && _take_step!(budget)
+
 struct UndecidedComparison <: Exception end
 
 """
@@ -143,7 +146,8 @@ not guarantee correct rounding of the exact real. For `BigFloat`, `precision`
 also sets the significand length of the result.
 """
 function approximate(::Type{T}, x::AbstractDedekindReal;
-        precision::Integer = Base.precision(T), max_iter::Integer = 1000) where {T <: AbstractFloat}
+        precision::Integer = Base.precision(T),
+        max_iter::Integer = 1000) where {T <: AbstractFloat}
     precision > 0 || throw(ArgumentError("precision must be positive"))
     i = refine!(x; precision, max_iter)
     i isa Unresolved && return i
@@ -161,9 +165,8 @@ prove inequality. Equal singleton enclosures prove equality.
 """
 function trycompare end
 
-function Base.show(io::IO, ::MIME"text/plain", d::AbstractDedekindReal)
+function Base.show(io::IO, mime::MIME"text/plain", d::AbstractDedekindReal)
     i = _enclosure(refine!(d; precision = 53))
     isnothing(i) && return print(io, "Unresolved(nothing)")
-    print(io, "[", BigFloat(low(i), RoundDown; precision = 53),
-        ", ", BigFloat(high(i), RoundUp; precision = 53), "]")
+    show(io, mime, i)
 end

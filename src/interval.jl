@@ -53,7 +53,10 @@ isbackward(d::DyadicInterval) = d.hi < d.lo
 "Given the interval ``[a, b]``, return its dual ``[b, a]``."
 dual(d::DyadicInterval) = DyadicInterval(d.hi, d.lo)
 
-Base.in(x::Number, i::DyadicInterval) = min(low(i), high(i)) <= x <= max(low(i), high(i))
+function Base.in(x::Number, i::DyadicInterval)
+    lo, hi = minmax(low(i), high(i))
+    return lo <= x <= hi
+end
 
 "Whether or not the given dyadic intervals overlap."
 overlaps(i1::DyadicInterval, i2::DyadicInterval) = max(i1.lo, i2.lo) <= min(i1.hi, i2.hi)

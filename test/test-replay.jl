@@ -21,6 +21,7 @@ end
 
 @testset "Pure recurrences" begin
     for kind in (:linear, :nonlinear, :radical), n in (16, 128, 512)
+
         lo, hi = recurrence_bounds(kind, n)
         y = replay(1//3) do x
             for _ in 1:n

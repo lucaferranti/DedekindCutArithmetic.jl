@@ -104,10 +104,10 @@ function _unbounded_cut(lower, upper, lo, hi)
 end
 DedekindCut(lower, upper) = _unbounded_cut(lower, upper, nothing, nothing)
 
-function _probe!(probe, predicate, budget)
+function _probe!(probe, predicate)
     !ismissing(probe.answer) && return probe.answer
     probe.answer = try
-        _with_budget(min(probe.allowance, budget.remaining)) do inner
+        _with_budget(probe.allowance) do inner
             if isnothing(probe.search)
                 result = _with_callback(inner; queries = probe.queries) do
                     predicate(probe.point)
@@ -127,7 +127,7 @@ function _probe!(probe, predicate, budget)
     return probe.answer
 end
 
-function _discover_side!(side, predicate, budget)
+function _discover_side!(side, predicate)
     !isnothing(side.bound) && return
     probe = if side.revisits_left > 0
         side.revisits_left -= 1
@@ -139,7 +139,7 @@ function _discover_side!(side, predicate, budget)
         side.next_point = side.next_point << 1
         fresh
     end
-    answer = _probe!(probe, predicate, budget)
+    answer = _probe!(probe, predicate)
     if ismissing(answer)
         push!(side.pending, probe)
     elseif answer
@@ -148,14 +148,14 @@ function _discover_side!(side, predicate, budget)
     end
 end
 
-function _cut_round!(d, budget)
+function _cut_round!(d)
     order = d.upper_first ? (2, 1) : (1, 2)
     d.upper_first = !d.upper_first
     predicates = (d.low, d.high)
     if isnothing(d.mpa)
         sides = d.discovery
         for k in order
-            _discover_side!(sides[k], predicates[k], budget)
+            _discover_side!(sides[k], predicates[k])
         end
         a, b = sides[1].bound, sides[2].bound
         if !isnothing(a) && !isnothing(b)
@@ -171,7 +171,7 @@ function _cut_round!(d, budget)
     end
     lower, upper = d.probes
     for k in order
-        _probe!(d.probes[k], predicates[k], budget)
+        _probe!(d.probes[k], predicates[k])
     end
     if lower.answer === true || upper.answer === true
         a = lower.answer === true ? lower.point : low(d.mpa)
@@ -190,8 +190,8 @@ function _approximate(d::DedekindCut, precision, budget)
         # Pay for a new probe pair once. On resumption even a one-step
         # request can spend its allowance inside the pending predicate.
         !isnothing(d.mpa) && isnothing(d.probes) && _take_step!(budget)
-        keep_going = _cut_round!(d, budget)
-        before == budget.remaining && _take_step!(budget)
+        keep_going = _cut_round!(d)
+        _finish_round!(budget, before)
         keep_going || break
     end
     return d.mpa
@@ -227,6 +227,7 @@ function trycompare(op, x::Union{AbstractDedekindReal, _Real},
     strict = op === (<) || op === (>)
     return _with_budget(max_iter) do budget
         p = Int(precision)
+        step = max(p, 1)
         while true
             i = _child_enclosure(a, p, budget)
             j = _child_enclosure(b, p, budget)
@@ -242,7 +243,7 @@ function trycompare(op, x::Union{AbstractDedekindReal, _Real},
                 i.lo > j.hi && return false
             end
             _take_step!(budget) || return missing
-            p = Base.checked_add(p, max(Int(precision), 1))
+            p = Base.checked_add(p, step)
         end
     end
 end

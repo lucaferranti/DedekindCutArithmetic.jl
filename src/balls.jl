@@ -33,7 +33,7 @@ struct BinaryCompositeCut{F} <: AbstractCut
 end
 BinaryCompositeCut(f, x, y) = BinaryCompositeCut(f, x, y, BallCache())
 
-struct ReplayCut{F,T<:Tuple} <: AbstractCut
+struct ReplayCut{F, T <: Tuple} <: AbstractCut
     kernel::F
     inputs::T
     cache::BallCache

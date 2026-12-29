@@ -60,7 +60,7 @@ end
 @testset "Maximum values and resumed covers" begin
     dom = DyadicInterval(-1, 1)
     for (f, value) in ((x -> -3, -3), (x -> 1//3, 1//3),
-            (x -> 1 - x^4, 1), (x -> -(x^2 - 1)^2, 0), (x -> -x, 1))
+        (x -> 1 - x^4, 1), (x -> -(x^2 - 1)^2, 0), (x -> -x, 1))
         check_value(refine!(maximum(f, dom)), value, 53)
     end
     check_value(refine!(maximum(x -> x^2, DyadicInterval(3))), 9, 53)
@@ -88,8 +88,9 @@ end
     end
     # A supplied derivative can identify the maximizing endpoint.
     g(x) = x * (1 - x)
-    check_value(refine!(maximum(g, DyadicInterval(0, 1);
-        derivative = x -> 1 - 2*x); max_iter = 2), 1//4, 53)
+    check_value(
+        refine!(maximum(g, DyadicInterval(0, 1);
+                derivative = x -> 1 - 2*x); max_iter = 2), 1//4, 53)
 end
 
 @testset "Maximum slopes and queue pruning" begin
@@ -226,6 +227,7 @@ end
 @testset "Newton significand growth" begin
     tiny = DyadicInterval(DyadicReal(1, 160))
     for p in (53, 128, 256, 512, 1024), cubic in (false, true)
+
         largest = Ref(0)
         function residual(x)
             largest[] = max(largest[], Arblib.bits(x.lo), Arblib.bits(x.hi))
@@ -308,6 +310,7 @@ end
 @testset "Retry a missing point before subdivision" begin
     dom = DyadicInterval(0, 1)
     for solver in (minimum, maximum), (bits, steps) in ((100, 2), (1024, 100))
+
         scale = big(1) << bits
         tiny = RationalCauchyCut(1, scale)
         m = solver(x -> 1 / (0 * x + tiny), dom)

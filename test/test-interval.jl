@@ -82,6 +82,7 @@ end
     @test !(DyadicInterval(1, 3) > DyadicInterval(0, 2))
 
     for p in (0, 2, 4), (a, b) in ((1, 2), (-3, -2), (-3, 2), (-1, 3), (0, 0))
+
         i = DyadicInterval(a, b)
         lo, hi = extrema(x^p for x in a:b)
         @test i^p == DyadicInterval(lo, hi)
