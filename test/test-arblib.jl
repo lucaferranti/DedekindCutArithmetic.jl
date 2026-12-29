@@ -220,3 +220,20 @@ end
         @test x == DyadicInterval(a, b)
     end
 end
+
+@testset "Interrupted operands do not inflate precision" begin
+    calls = Ref(0)
+    c = DedekindCut(x -> (calls[] += 1; x < 1), x -> x > 1, DyadicInterval(0, 1))
+    y = c + 1
+    # The right operand populates the pass cache before y reuses c.
+    guard = y.cache.guard
+    @test refine!(y + c; precision = 256, max_iter = 1) isa Unresolved
+    @test y.cache.guard == guard
+    for _ in 1:700
+        refine!(y; precision = 256, max_iter = 1) isa DyadicInterval && break
+    end
+    @test refine!(y; precision = 256, max_iter = 0) isa DyadicInterval
+    calls[] = 0
+    @test 2 in refine!(y; precision = 257)
+    @test calls[] < 30
+end

@@ -2,16 +2,17 @@
 # single evaluation pass even a wide intermediate can be shared.
 mutable struct BallCache
     best::Union{Nothing, Arb}
-    workprec::Int
+    guard::Int
     accuracy::Int
 end
-BallCache() = BallCache(nothing, 0, typemin(Int))
+BallCache() = BallCache(nothing, 4, typemin(Int))
 
 mutable struct BallPass
     values::IdDict{Any, Union{Nothing, Arb}}
+    incomplete::Bool
     radius::Arf # scratch space, shared only within this pass
 end
-BallPass() = BallPass(IdDict{Any, Union{Nothing, Arb}}(), Arf())
+BallPass() = BallPass(IdDict{Any, Union{Nothing, Arb}}(), false, Arf())
 
 struct UnaryCompositeCut{F} <: AbstractCut
     f::F
@@ -68,8 +69,13 @@ function replay(kernel, x, xs...)
     return ReplayCut(kernel, inputs, BallCache())
 end
 
-function _child_enclosure(child, precision, budget)
-    return _enclosure(refine!(child; precision, max_iter = budget.remaining))
+function _child_enclosure(child, precision, budget, pass = nothing)
+    result = refine!(child; precision, max_iter = budget.remaining)
+    # A later branch can reuse the same unfinished operand from pass.values.
+    if result isa Unresolved && !isnothing(pass)
+        pass.incomplete = true
+    end
+    return _enclosure(result)
 end
 
 function _interval(x::Arb)
@@ -93,7 +99,7 @@ function _ball(x::RationalCauchyCut, p, budget, pass)
 end
 function _ball(x, p, budget, pass)
     return get!(pass.values, x) do
-        i = _child_enclosure(x, p, budget)
+        i = _child_enclosure(x, p, budget, pass)
         isnothing(i) ? nothing : _asball(i, p)
     end
 end
@@ -111,6 +117,10 @@ function _compute(d::ReplayCut, p, budget, pass)
     return y
 end
 
+_known_bounds(x) = nothing
+_known_bounds(x::DyadicInterval) = x
+_known_bounds(x::DedekindCut) = x.mpa
+
 function _compute(d::UnaryCompositeCut, p, budget, pass)
     a = _ball(d.child, p, budget, pass)
     isnothing(a) && return nothing
@@ -119,9 +129,8 @@ function _compute(d::UnaryCompositeCut, p, budget, pass)
         if !(a >= 0)
             # Ball conversion may have widened a certified [0, b] across
             # zero. Restrict to the nonnegative part only with that proof.
-            x = d.child
-            box = x isa DedekindCut ? x.mpa : x
-            box isa DyadicInterval && box.lo >= 0 || return nothing
+            box = _known_bounds(d.child)
+            !isnothing(box) && box.lo >= 0 || return nothing
             return Arblib.sqrtpos(a)
         end
     end
@@ -129,9 +138,9 @@ function _compute(d::UnaryCompositeCut, p, budget, pass)
 end
 
 function _compute(d::BinaryCompositeCut, p, budget, pass)
-    b = _child_enclosure(d.child2, p, budget)
+    b = _child_enclosure(d.child2, p, budget, pass)
     isnothing(b) && return nothing
-    a = _child_enclosure(d.child1, p, budget)
+    a = _child_enclosure(d.child1, p, budget, pass)
     return isnothing(a) ? nothing : _asball(d.f(a, b; precision = p), p)
 end
 
@@ -165,7 +174,10 @@ function _attempt!(d, p, budget, pass)
     best = cache.best
     if isnothing(best) || Arblib.radref(y) < Arblib.radref(best)
         cache.accuracy = _ball_accuracy(y, pass.radius)
-        cache.workprec = p
+        # Incomplete operands can dominate the radius independently of rounding.
+        if !pass.incomplete && cache.accuracy != typemax(Int)
+            cache.guard = max(4, p - cache.accuracy + 2)
+        end
         cache.best = y
     end
     # Retry feedback must reflect this pass even when an older ball is tighter.
@@ -195,11 +207,7 @@ function _approximate(d::Composite, precision, budget)
 
     # A previous loss of bits (e.g. cancellation) predicts the next
     # working precision. Only the extracted interval certifies success.
-    guard = 4
-    if !isnothing(cache.best) && cache.accuracy != typemax(Int)
-        guard = max(guard, cache.workprec - cache.accuracy + 2)
-    end
-    p = Base.checked_add(precision, guard)
+    p = Base.checked_add(precision, cache.guard)
     while true
         attempt = _attempt!(d, p, budget, BallPass())
         if isnothing(attempt)

@@ -25,6 +25,7 @@ struct MaximumBox
     upper::Union{Nothing, Arf} # nothing until a finite range is known
     precision::Int
     point_width::Union{Nothing, Arf}
+    retry::Bool
 end
 
 mutable struct ExtremumCut{F,D} <: AbstractCut
@@ -34,12 +35,13 @@ mutable struct ExtremumCut{F,D} <: AbstractCut
     witness::Union{Nothing, Arf}
     lower::Union{Nothing, Arf}
     pending::Vector{MaximumBox}
+    retry_precision::Int
 end
 
 function ExtremumCut(f, domain, derivative, minimize)
     isforward(domain) || throw(ArgumentError("expected a forward domain"))
-    pending = [MaximumBox(domain, nothing, -1, nothing)]
-    return ExtremumCut(f, derivative, minimize, nothing, nothing, pending)
+    pending = [MaximumBox(domain, nothing, -1, nothing, false)]
+    return ExtremumCut(f, derivative, minimize, nothing, nothing, pending, 0)
 end
 
 """
@@ -83,14 +85,14 @@ end
 
 _dominated(s, upper) = !isnothing(upper) && !isnothing(s.lower) && upper <= s.lower
 
-function _assess(s, box, inherited, p, target, budget)
+function _assess(s, box, inherited, p, target, budget, retried = false)
     range = _objective_range(s, box, p, budget)
     upper = inherited
     if !isnothing(range)
         upper = isnothing(upper) ? range.hi : min(upper, range.hi)
     end
     if _dominated(s, upper)
-        return MaximumBox(box, upper, p, nothing)
+        return MaximumBox(box, upper, p, nothing, false)
     end
 
     x = _midpoint(box)
@@ -117,8 +119,10 @@ function _assess(s, box, inherited, p, target, budget)
     end
     # An unfinished child can dominate the point width. Retry this box
     # before using that width to estimate the rounding error.
-    iszero(budget.remaining) && return MaximumBox(box, upper, -1, nothing)
-    return MaximumBox(box, upper, p, isnothing(point) ? nothing : _width(point))
+    iszero(budget.remaining) && return MaximumBox(box, upper, -1, nothing, false)
+    # Retry a missing point once before allowing subdivision.
+    return MaximumBox(box, upper, p, isnothing(point) ? nothing : _width(point),
+        isnothing(point) && !retried)
 end
 
 # Keep the largest upper bound last. New ties go before older boxes, so
@@ -129,7 +133,7 @@ function _enqueue!(s, b)
     insert!(s.pending, k, b)
 end
 
-function _extremum_bounds(s)
+function _known_bounds(s::ExtremumCut)
     isnothing(s.lower) && return nothing
     upper = isempty(s.pending) ? s.lower : last(s.pending).upper
     isnothing(upper) && return nothing
@@ -140,7 +144,7 @@ function _approximate(s::ExtremumCut, precision, budget)
     target = _target(precision)
     p = precision + 8
     while true
-        bounds = _extremum_bounds(s)
+        bounds = _known_bounds(s)
         !isnothing(bounds) && _width(bounds) <= target && return bounds
         iszero(budget.remaining) && return bounds
         before = budget.remaining
@@ -150,11 +154,19 @@ function _approximate(s::ExtremumCut, precision, budget)
         # Splitting cannot resolve roundoff in a point evaluation. Increase
         # precision by the observed deficit before creating more boxes.
         loose = !isnothing(b.point_width) && b.point_width > target
-        refresh = b.precision < p || b.domain.lo == b.domain.hi || loose
+        refresh = b.precision < p || b.domain.lo == b.domain.hi || loose || b.retry
         boxes = refresh ? (b.domain,) : split(b.domain)
+        # Siblings may share the same uncertain constant. Reuse the retry
+        # precision when resuming interrupted work or evaluating new boxes.
+        if b.retry
+            previous = max(s.retry_precision, b.precision)
+            s.retry_precision = max(p, Base.checked_add(previous, DEFAULT_PRECISION))
+        end
         extra = loose ? Int(exponent(b.point_width)) + precision + 4 : 1
-        work = max(p, b.precision + extra)
-        children = map(box -> _assess(s, box, b.upper, work, target, budget), boxes)
+        work = max(p, s.retry_precision, b.precision + extra)
+        children = map(boxes) do box
+            _assess(s, box, b.upper, work, target, budget, b.retry)
+        end
         # A nested refinement can spend the round's step.
         budget.remaining == before && _take_step!(budget)
         pop!(s.pending)
@@ -203,6 +215,8 @@ function bracketed_root(f, bracket::DyadicInterval; derivative = nothing, contra
     isforward(bracket) || throw(ArgumentError("expected a forward bracket"))
     BracketedRoot(f, derivative, contractor, bracket, nothing, 0, 0, 0)
 end
+
+_known_bounds(s::BracketedRoot) = isnothing(s.left_sign) ? nothing : s.bracket
 
 function _residual_sign(i)
     isnothing(i) && return nothing

@@ -299,3 +299,31 @@ end
     @test derivatives[] == 1
     @test calls[] == 5
 end
+
+@testset "Square root of a nonnegative minimum" begin
+    m = minimum(x -> (3x - 1)^2, DyadicInterval(0, 1))
+    check_value(refine!(sqrt(m)), 0, 53)
+end
+
+@testset "Retry a missing point before subdivision" begin
+    dom = DyadicInterval(0, 1)
+    for solver in (minimum, maximum), (bits, steps) in ((100, 2), (1024, 100))
+        scale = big(1) << bits
+        tiny = RationalCauchyCut(1, scale)
+        m = solver(x -> 1 / (0 * x + tiny), dom)
+        @test refine!(m; max_iter = 1) === Unresolved(nothing)
+        @test refine!(m; max_iter = steps - 1) == DyadicInterval(scale)
+    end
+
+    # A nested cut can spend the entire retry. Resume at the same precision.
+    tiny = RationalCauchyCut(1, big(1) << 100)
+    c = DedekindCut(x -> 3x < 1, x -> 3x > 1, dom)
+    m = maximum(x -> 1 / (0 * x + tiny) - c, dom)
+    @test refine!(m; max_iter = 2) isa Unresolved
+    p = m.retry_precision
+    for _ in 1:4
+        refine!(m; max_iter = 1)
+    end
+    @test m.retry_precision == p
+    check_value(refine!(m), (big(1) << 100) - 1 // 3, 53)
+end

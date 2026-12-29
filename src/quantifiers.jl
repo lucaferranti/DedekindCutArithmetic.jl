@@ -32,8 +32,8 @@ end
 
 function _negative(i)
     isnothing(i) && return nothing
-    high(i) < 0 && return true
-    low(i) >= 0 && return false
+    i.hi < 0 && return true
+    i.lo >= 0 && return false
     return nothing
 end
 

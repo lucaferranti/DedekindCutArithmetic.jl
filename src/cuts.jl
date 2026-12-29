@@ -233,13 +233,13 @@ function trycompare(op, x::Union{AbstractDedekindReal, _Real},
             (isnothing(i) || isnothing(j)) && return missing
             if op === (==) || op === (!=)
                 !overlaps(i, j) && return op === (!=)
-                low(i) == high(i) == low(j) == high(j) && return op === (==)
+                i.lo == i.hi == j.lo == j.hi && return op === (==)
             elseif strict
-                high(i) < low(j) && return true
-                low(i) >= high(j) && return false
+                i.hi < j.lo && return true
+                i.lo >= j.hi && return false
             else
-                high(i) <= low(j) && return true
-                low(i) > high(j) && return false
+                i.hi <= j.lo && return true
+                i.lo > j.hi && return false
             end
             _take_step!(budget) || return missing
             p = Base.checked_add(p, max(Int(precision), 1))
