@@ -7,14 +7,16 @@ function parse_quantifier_body(ex, head)
         throw(ArgumentError("Invalid body for quantifier"))
     end
     a, b = parse_domain(dom)
-    :($head(DyadicInterval($a, $b), $body))
+    (isnothing(a) || isnothing(b)) &&
+        throw(ArgumentError("quantified search requires a finite domain"))
+    :($head($DyadicInterval($a, $b), $body))
 end
 
 """
 Check whether ``∃ x ∈ dom : prop(x)``
 """
 macro exists(ex)
-    parse_quantifier_body(ex, :exists)
+    esc(parse_quantifier_body(ex, exists))
 end
 const var"@∃" = var"@exists"
 
@@ -22,7 +24,7 @@ const var"@∃" = var"@exists"
 Check whether ``∀ x ∈ dom : prop(x)``
 """
 macro forall(ex)
-    parse_quantifier_body(ex, :forall)
+    esc(parse_quantifier_body(ex, forall))
 end
 const var"@∀" = var"@forall"
 
@@ -31,20 +33,19 @@ Transformations on the expression before being processed by [`@cut`](@ref)
 """
 function preprocess_expression(ex)
     MacroTools.postwalk(ex) do s
-        s == :∞ && return big(typemax(Int))
         @capture(s, a_∧b_) && return :($a && $b)
         @capture(s, a_∨b_) && return :($a || $b)
-        @capture(s, ∃(prop_)) && return parse_quantifier_body(prop, :exists)
-        @capture(s, ∀(prop_)) && return parse_quantifier_body(prop, :forall)
+        @capture(s, ∃(prop_)) && return parse_quantifier_body(prop, exists)
+        @capture(s, ∀(prop_)) && return parse_quantifier_body(prop, forall)
         s
     end
 end
 
 function parse_domain(dom)
     if dom == :ℝ
-        -big(typemax(Int)), big(typemax(Int))
+        nothing, nothing
     elseif @capture(dom, [a_, b_])
-        a, b
+        a == :(-∞) ? nothing : a, b == :∞ ? nothing : b
     else
         throw(ArgumentError("Invalid domain $dom"))
     end
@@ -64,13 +65,18 @@ which is approximated by the inequality ``φ(x)`` from below and ``ψ(x)`` from 
 
 ``φ`` and ``ψ`` can be any julia expression, also referring to variables in the scope where the macro is called.
 
-Similarly, ``a`` and ``b`` can also be julia expressions, but they cannot depend on ``x``.
+The supplied bounds must enclose the real and can be Julia expressions independent
+of ``x``. Use `ℝ` to discover both bounds, or supply one bound as in `[a, ∞]`
+or `[-∞, b]`. Bracket discovery resumes on the next call to [`refine!`](@ref).
 """
 macro cut(ex)
     ex2 = preprocess_expression(ex)
     if @capture(ex2, (x_ ∈ dom_, low_, high_))
         a, b = parse_domain(dom)
-        esc(:(DedekindCut($x -> $low, $x -> $high, DyadicInterval($a, $b))))
+        if isnothing(a) || isnothing(b)
+            return esc(:($_unbounded_cut($x -> $low, $x -> $high, $a, $b)))
+        end
+        esc(:($DedekindCut($x -> $low, $x -> $high, $DyadicInterval($a, $b))))
     else
         throw(ArgumentError("Invalid cut expression $ex"))
     end
@@ -103,7 +109,7 @@ Parse a decimal literal into an exact real
 
 ```julia
 julia> a = exact"0.1"
-[0.099999999999999867, 0.10000000000000009]
+[0.099999999999999978, 0.10000000000000009]
 
 julia> refine!(a; precision = 80)
 [0.099999999999999992, 0.10000000000000001]

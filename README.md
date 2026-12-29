@@ -49,7 +49,7 @@ my_sqrt(a) = @cut x ∈ ℝ, (x < 0) ∨ (x * x < a), (x > 0) ∧ (x * x > a)
 # lazy computation, however it is automatically evaluated to 53 bits of precision if printed in the REPL.
 sqrt2 = my_sqrt(2);
 
-# evaluate to 80 bits precision, this gives an interval with width <2⁻⁸⁰ containing √2
+# evaluate to 80 bits precision, this gives an interval with width ≤ 2⁻⁸⁰ containing √2
 refine!(sqrt2; precision=80)
 # [1.4142135623730949, 1.4142135623730951]
 
@@ -63,6 +63,53 @@ fmax = my_max(f);
 refine!(fmax) # evaluate to 53 bits of precision by default
 # [0.24999999999999992, 0.25000000000000006]
 ```
+
+For a continuous function with a certified interval extension, `minimum` and `maximum` keep the best witness and the boxes that can still improve it. Each returns a refinable **value** you can use in arithmetic.
+
+```julia
+m = maximum(x -> x * (1 - x), DyadicInterval(0, 1))
+r = sqrt(m)
+y = 1 / r
+for p in (53, 256, 1024)
+    for (x, expected) in ((m, 1//4), (r, 1//2), (y, 2))
+        i = refine!(x; precision = p)
+        @assert i isa DyadicInterval && expected in i && width(i) <= DyadicReal(1, p)
+    end
+end
+```
+
+For a continuous residual with a unique root and opposite signs at the endpoints, use `bracketed_root`. To enable interval Newton steps, supply a certified derivative or use `derivative=:auto` when ForwardDiff gives a valid derivative enclosure.
+
+```julia
+root = bracketed_root(x -> x^2 - 2, DyadicInterval(1, 2); derivative = :auto)
+i = refine!(root; precision = 256)
+@assert Rational(low(i))^2 <= 2 <= Rational(high(i))^2
+showinterval(i; digits = 45)  # outward-rounded decimal bounds
+approximate(Float64, root)    # midpoint for plotting
+```
+
+A successful request gives an absolute width of at most `2^-p`. If the budget runs out first, `refine!` returns `Unresolved`. Search boxes and results store two exact Arblib `Arf` endpoints. Treat the fields as read-only and use `low(i)` and `high(i)` to obtain exact `DyadicReal` values.
+
+### Replay a long loop
+
+Use `replay` for a pure computation when you only need the final value.
+The package keeps the inputs and the best result. A tighter request can run
+the loop again with more precise Arb balls.
+
+```julia
+y = replay(1//3) do x
+    for _ in 1:512
+        x = (x*x + 1)/4
+    end
+    x
+end
+refine!(y; precision = 53)
+refine!(y; precision = 256)
+```
+
+The loop must return an Arb enclosure. Pass refinable inputs as arguments
+and avoid side effects. See the [replay tutorial](docs/src/tutorial.md#replaying-a-pure-loop)
+for multiple inputs and the tradeoffs with ordinary arithmetic.
 
 ## 📚 Documentation
 

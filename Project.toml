@@ -4,11 +4,13 @@ authors = ["Luca Ferranti"]
 version = "0.1.1"
 
 [deps]
+Arblib = "fb37089c-8514-4489-9461-98f9c8763369"
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
 FunctionWrappers = "069b7b12-0de2-55c6-9aab-29f3d0a68a2e"
 MacroTools = "1914dd2f-81c6-5fcd-8719-6d5c9610ff09"
 
 [compat]
+Arblib = "1.8"
 Aqua = "0.8.9"
 ForwardDiff = "0.10, 1"
 FunctionWrappers = "1.1.3"
